@@ -187,7 +187,7 @@ async fn process_primary_job(env: &Env, db: &D1Database, job: &SendDeliveryJob) 
     let from_email = row_str(&output, "from_email");
     let reply_to = row_opt_str(&output, "reply_to").filter(|s| !s.trim().is_empty());
 
-    let secret = signing_secret(env)?;
+    let secret = signing_secret(env).await?;
     let exp = now_epoch_secs() + UNSUB_TTL_SECS;
     let oid_vec = vec![job.output_id.clone()];
     let unsub_tok = sign_token(

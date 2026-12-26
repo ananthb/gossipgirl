@@ -10,7 +10,7 @@ use crate::email::render::{markdown_to_html, wrap_html, wrap_text, EmailFooter};
 use crate::email::{format_from, CloudflareEmailTransport, EmailTransport, OutboundEmail};
 use crate::helpers::{
     app_name, env_opt, escape_html, generate_id, json_error, json_response, normalize_email,
-    now_epoch_secs, now_iso, public_base_url, secret_opt, sha256_hex,
+    now_epoch_secs, now_iso, public_base_url, secret_async, sha256_hex,
 };
 
 const OPTIN_TTL_SECS: i64 = 72 * 60 * 60;
@@ -321,7 +321,7 @@ fn form_urlencoded_pairs(body: &str) -> Vec<(String, String)> {
 }
 
 async fn verify_turnstile(env: &Env, token: Option<&str>, ip: &str) -> Result<bool> {
-    let Some(secret) = secret_opt(env, "TURNSTILE_SECRET_KEY") else {
+    let Some(secret) = secret_async(env, "TURNSTILE_SECRET_KEY").await else {
         return Ok(true);
     };
     let Some(token) = token.filter(|s| !s.is_empty()) else {
@@ -534,7 +534,7 @@ async fn handle_post_signup(req: Request, env: &Env) -> Result<Response> {
             .map(str::to_string);
         let output_ids: Vec<String> = optin_outputs.iter().map(|(id, _)| id.clone()).collect();
         let output_names: Vec<String> = optin_outputs.iter().map(|(_, n)| n.clone()).collect();
-        let secret = signing_secret(env)?;
+        let secret = signing_secret(env).await?;
         let token = sign_token(
             &secret,
             TokenPurpose::Optin,
@@ -619,7 +619,7 @@ pub async fn handle_public_subscription(req: Request, env: Env, path: &str) -> R
 
 async fn handle_optin(env: Env, token: &str, method: Method) -> Result<Response> {
     let brand = app_name(&env);
-    let secret = signing_secret(&env)?;
+    let secret = signing_secret(&env).await?;
     let Some(payload) = verify_token(&secret, token, TokenPurpose::Optin, now_epoch_secs()) else {
         return html_page(
             &brand,
@@ -688,7 +688,7 @@ async fn handle_optin(env: Env, token: &str, method: Method) -> Result<Response>
 
 async fn handle_unsub(mut req: Request, env: Env, token: &str, method: Method) -> Result<Response> {
     let brand = app_name(&env);
-    let secret = signing_secret(&env)?;
+    let secret = signing_secret(&env).await?;
     let Some(payload) = verify_token(&secret, token, TokenPurpose::Unsub, now_epoch_secs()) else {
         return html_page(
             &brand,
@@ -754,7 +754,7 @@ async fn handle_manage(
     method: Method,
 ) -> Result<Response> {
     let brand = app_name(&env);
-    let secret = signing_secret(&env)?;
+    let secret = signing_secret(&env).await?;
     let Some(payload) = verify_token(&secret, token, TokenPurpose::Manage, now_epoch_secs()) else {
         return html_page(
             &brand,

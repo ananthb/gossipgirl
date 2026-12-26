@@ -91,6 +91,33 @@ pub fn secret_opt(env: &Env, name: &str) -> Option<String> {
         .or_else(|| env_opt(env, name))
 }
 
+/// Read a secret, env var, or Cloudflare Secrets Store binding (`[[secrets_store_secrets]]`)
+/// as a trimmed non-empty string.
+pub async fn secret_async(env: &Env, name: &str) -> Option<String> {
+    use wasm_bindgen::JsCast;
+
+    if let Some(val) = secret_opt(env, name) {
+        return Some(val);
+    }
+    let binding =
+        js_sys::Reflect::get(env.as_ref(), &wasm_bindgen::JsValue::from_str(name)).ok()?;
+    if binding.is_undefined() || binding.is_null() || !binding.is_object() {
+        return None;
+    }
+    let get_val = js_sys::Reflect::get(&binding, &wasm_bindgen::JsValue::from_str("get")).ok()?;
+    let get_fn: js_sys::Function = get_val.dyn_into().ok()?;
+    let promise_val = get_fn.call0(&binding).ok()?;
+    let promise: js_sys::Promise = promise_val.dyn_into().ok()?;
+    let resolved = wasm_bindgen_futures::JsFuture::from(promise).await.ok()?;
+    let s = resolved.as_string()?;
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 /// Display name for this deployment.
 pub fn app_name(env: &Env) -> String {
     env_opt(env, "APP_NAME").unwrap_or_else(|| "GossipGirl".to_string())

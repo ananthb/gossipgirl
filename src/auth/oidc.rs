@@ -1,5 +1,7 @@
 //! Generic OIDC Authorization Code + PKCE flow with WebCrypto RS256 JWKS verification.
 
+use std::collections::HashMap;
+
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use serde::Deserialize;
@@ -11,12 +13,12 @@ use crate::auth::session::{
     clear_session_cookie, create_session, delete_session, require_csrf_header,
 };
 use crate::crypto::subtle_crypto;
-use crate::db::{count_query, js_i64, js_opt_str, row_str};
+use crate::db::{count_query, js_bool, js_i64, js_opt_str, row_str};
 use crate::helpers::{
     env_opt, generate_id, generate_token, is_dev_mode, json_error, json_response, normalize_email,
-    now_epoch_secs, now_iso, public_base_url, secret_opt,
+    now_epoch_secs, now_iso, public_base_url, secret_async,
 };
-use crate::types::UserRole;
+use crate::types::{UserPermissions, UserRole};
 
 const OIDC_STATE_TTL_SECS: i64 = 600;
 
@@ -40,9 +42,21 @@ struct IdTokenClaims {
     email: Option<String>,
     name: Option<String>,
     preferred_username: Option<String>,
+    groups: Option<Vec<String>>,
     nonce: Option<String>,
     aud: serde_json::Value,
     exp: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupGrantSpec {
+    #[serde(default)]
+    pub read_inputs: Vec<String>,
+    #[serde(default)]
+    pub draft_outputs: Vec<String>,
+    #[serde(default)]
+    pub publish_outputs: Vec<String>,
 }
 
 /// Sanitize a post-login redirect path so open redirects are impossible.
@@ -68,6 +82,84 @@ fn email_is_admin(env: &Env, email: &str) -> bool {
     raw.split(',')
         .map(|s| s.trim().to_ascii_lowercase())
         .any(|entry| !entry.is_empty() && entry == lower)
+}
+
+/// Return true if any group in `claims_groups` matches `OIDC_ADMIN_GROUPS` (comma-separated).
+pub fn groups_are_admin(claims_groups: &[String], admin_groups_csv: &str) -> bool {
+    let wanted: Vec<String> = admin_groups_csv
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if wanted.is_empty() {
+        return false;
+    }
+    claims_groups.iter().any(|g| {
+        let gl = g.trim().to_ascii_lowercase();
+        !gl.is_empty() && wanted.iter().any(|w| w == &gl)
+    })
+}
+
+/// Compute the union of input/output permissions granted by `OIDC_GROUP_GRANTS`
+/// for a user's OIDC `groups` claim against the current `(id, name)` lists.
+pub fn resolve_group_grants(
+    grants_json: &str,
+    claims_groups: &[String],
+    all_inputs: &[(String, String)],
+    all_outputs: &[(String, String)],
+) -> Result<UserPermissions> {
+    let trimmed = grants_json.trim();
+    if trimmed.is_empty() {
+        return Ok(UserPermissions::default());
+    }
+    let grants: HashMap<String, GroupGrantSpec> = serde_json::from_str(trimmed)
+        .map_err(|e| Error::from(format!("Invalid OIDC_GROUP_GRANTS JSON: {e}")))?;
+
+    let matched_specs: Vec<&GroupGrantSpec> = grants
+        .iter()
+        .filter(|(group_name, _)| {
+            let g_norm = group_name.trim();
+            !g_norm.is_empty()
+                && claims_groups
+                    .iter()
+                    .any(|cg| cg.trim().eq_ignore_ascii_case(g_norm))
+        })
+        .map(|(_, spec)| spec)
+        .collect();
+
+    let mut perms = UserPermissions::default();
+    if matched_specs.is_empty() {
+        return Ok(perms);
+    }
+
+    for (id, name) in all_inputs {
+        if matched_specs.iter().any(|spec| {
+            spec.read_inputs
+                .iter()
+                .any(|p| p.trim() == "*" || p == name)
+        }) {
+            perms.input_read_ids.push(id.clone());
+        }
+    }
+
+    for (id, name) in all_outputs {
+        if matched_specs.iter().any(|spec| {
+            spec.draft_outputs
+                .iter()
+                .any(|p| p.trim() == "*" || p == name)
+        }) {
+            perms.output_draft_ids.push(id.clone());
+        }
+        if matched_specs.iter().any(|spec| {
+            spec.publish_outputs
+                .iter()
+                .any(|p| p.trim() == "*" || p == name)
+        }) {
+            perms.output_publish_ids.push(id.clone());
+        }
+    }
+
+    Ok(perms)
 }
 
 async fn fetch_discovery(issuer: &str) -> Result<OidcDiscovery> {
@@ -106,7 +198,8 @@ pub async fn handle_login(req: Request, env: Env) -> Result<Response> {
             503,
         );
     };
-    let scopes = env_opt(&env, "OIDC_SCOPES").unwrap_or_else(|| "openid email profile".to_string());
+    let scopes =
+        env_opt(&env, "OIDC_SCOPES").unwrap_or_else(|| "openid email profile groups".to_string());
 
     let redirect_to = req.url().ok().and_then(|u| {
         u.query_pairs()
@@ -211,7 +304,7 @@ pub async fn handle_callback(req: Request, env: Env) -> Result<Response> {
         env_opt(&env, "OIDC_ISSUER").ok_or_else(|| Error::from("OIDC_ISSUER is not configured"))?;
     let client_id = env_opt(&env, "OIDC_CLIENT_ID")
         .ok_or_else(|| Error::from("OIDC_CLIENT_ID is not configured"))?;
-    let client_secret = secret_opt(&env, "OIDC_CLIENT_SECRET");
+    let client_secret = secret_async(&env, "OIDC_CLIENT_SECRET").await;
     let discovery = fetch_discovery(&issuer).await?;
 
     let cb = redirect_uri(&env, &req);
@@ -267,8 +360,11 @@ pub async fn handle_callback(req: Request, env: Env) -> Result<Response> {
         );
     };
     let name = claims.name.or(claims.preferred_username);
+    let groups = claims.groups.unwrap_or_default();
 
-    let user_id = upsert_oidc_user(&env, &db, &claims.sub, &email, name.as_deref()).await?;
+    let user_id =
+        upsert_oidc_user(&env, &db, &claims.sub, &email, name.as_deref(), &groups).await?;
+    apply_group_grants(&env, &db, &user_id, &groups).await?;
     let cookie = create_session(&req, &db, &user_id).await?;
 
     let resp_headers = Headers::new();
@@ -286,8 +382,11 @@ async fn upsert_oidc_user(
     sub: &str,
     email: &str,
     name: Option<&str>,
+    groups: &[String],
 ) -> Result<String> {
     let now = now_iso();
+    let is_admin = email_is_admin(env, email)
+        || env_opt(env, "OIDC_ADMIN_GROUPS").is_some_and(|raw| groups_are_admin(groups, &raw));
     let existing = db
         .prepare(
             "SELECT id, role FROM users WHERE oidc_sub = ? OR email = ? COLLATE NOCASE LIMIT 1",
@@ -299,7 +398,7 @@ async fn upsert_oidc_user(
     if let Some(row) = existing {
         let id = row_str(&row, "id");
         let existing_role = row_str(&row, "role");
-        let role = if email_is_admin(env, email) {
+        let role = if is_admin {
             UserRole::Admin.as_db()
         } else {
             existing_role.as_str()
@@ -321,8 +420,10 @@ async fn upsert_oidc_user(
     }
 
     let total_users = count_query(db, "SELECT COUNT(*) AS cnt FROM users", &[]).await?;
-    let role = if email_is_admin(env, email)
-        || (env_opt(env, "OIDC_ADMIN_EMAILS").is_none() && total_users == 0)
+    let role = if is_admin
+        || (env_opt(env, "OIDC_ADMIN_EMAILS").is_none()
+            && env_opt(env, "OIDC_ADMIN_GROUPS").is_none()
+            && total_users == 0)
     {
         UserRole::Admin
     } else {
@@ -345,6 +446,78 @@ async fn upsert_oidc_user(
     .run()
     .await?;
     Ok(id)
+}
+
+async fn apply_group_grants(
+    env: &Env,
+    db: &D1Database,
+    user_id: &str,
+    claims_groups: &[String],
+) -> Result<()> {
+    let Some(grants_json) = env_opt(env, "OIDC_GROUP_GRANTS") else {
+        return Ok(());
+    };
+
+    let input_rows = db
+        .prepare("SELECT id, name FROM inputs")
+        .all()
+        .await?
+        .results::<serde_json::Value>()?;
+    let all_inputs: Vec<(String, String)> = input_rows
+        .iter()
+        .map(|r| (row_str(r, "id"), row_str(r, "name")))
+        .filter(|(id, _)| !id.is_empty())
+        .collect();
+
+    let output_rows = db
+        .prepare("SELECT id, name FROM outputs")
+        .all()
+        .await?
+        .results::<serde_json::Value>()?;
+    let all_outputs: Vec<(String, String)> = output_rows
+        .iter()
+        .map(|r| (row_str(r, "id"), row_str(r, "name")))
+        .filter(|(id, _)| !id.is_empty())
+        .collect();
+
+    let perms = resolve_group_grants(&grants_json, claims_groups, &all_inputs, &all_outputs)?;
+
+    for input_id in &perms.input_read_ids {
+        db.prepare(
+            "INSERT INTO input_permissions (user_id, input_id, can_read) VALUES (?, ?, 1) \
+             ON CONFLICT(user_id, input_id) DO UPDATE SET can_read = 1",
+        )
+        .bind(&[user_id.into(), input_id.clone().into()])?
+        .run()
+        .await?;
+    }
+
+    let mut output_ids: Vec<String> = perms.output_draft_ids.clone();
+    for oid in &perms.output_publish_ids {
+        if !output_ids.iter().any(|existing| existing == oid) {
+            output_ids.push(oid.clone());
+        }
+    }
+    for oid in &output_ids {
+        let can_draft = perms.output_draft_ids.iter().any(|x| x == oid);
+        let can_publish = perms.output_publish_ids.iter().any(|x| x == oid);
+        db.prepare(
+            "INSERT INTO output_permissions (user_id, output_id, can_draft, can_publish) VALUES (?, ?, ?, ?) \
+             ON CONFLICT(user_id, output_id) DO UPDATE SET \
+             can_draft = MAX(output_permissions.can_draft, excluded.can_draft), \
+             can_publish = MAX(output_permissions.can_publish, excluded.can_publish)",
+        )
+        .bind(&[
+            user_id.into(),
+            oid.clone().into(),
+            js_bool(can_draft),
+            js_bool(can_publish),
+        ])?
+        .run()
+        .await?;
+    }
+
+    Ok(())
 }
 
 async fn verify_id_token(
@@ -575,5 +748,94 @@ mod tests {
         assert_eq!(sanitize_redirect_path(Some("//evil.example")), "/");
         assert_eq!(sanitize_redirect_path(Some("/\\evil")), "/");
         assert_eq!(sanitize_redirect_path(None), "/");
+    }
+
+    #[test]
+    fn groups_are_admin_matches_case_insensitively() {
+        let claims = vec!["readers".to_string(), "Admins".to_string()];
+        assert!(groups_are_admin(&claims, "gossipgirl-admins, admins"));
+        assert!(!groups_are_admin(&claims, "editors, publishers"));
+        assert!(!groups_are_admin(&claims, " , "));
+        assert!(!groups_are_admin(&[], "admins"));
+    }
+
+    #[test]
+    fn resolve_group_grants_handles_exact_wildcard_and_union() {
+        let inputs = vec![
+            ("in-1".to_string(), "Blog".to_string()),
+            ("in-2".to_string(), "Events".to_string()),
+        ];
+        let outputs = vec![
+            ("out-1".to_string(), "Weekly".to_string()),
+            ("out-2".to_string(), "Announcements".to_string()),
+        ];
+        let grants_json = r#"{
+            "writers": {
+                "readInputs": ["Blog"],
+                "draftOutputs": ["Weekly"]
+            },
+            "publishers": {
+                "readInputs": ["*"],
+                "publishOutputs": ["Announcements"]
+            }
+        }"#;
+
+        // Single group with exact names
+        let p_writer =
+            resolve_group_grants(grants_json, &["writers".to_string()], &inputs, &outputs).unwrap();
+        assert_eq!(p_writer.input_read_ids, vec!["in-1"]);
+        assert_eq!(p_writer.output_draft_ids, vec!["out-1"]);
+        assert!(p_writer.output_publish_ids.is_empty());
+
+        // Single group with wildcard
+        let p_pub =
+            resolve_group_grants(grants_json, &["Publishers".to_string()], &inputs, &outputs)
+                .unwrap();
+        assert_eq!(p_pub.input_read_ids, vec!["in-1", "in-2"]);
+        assert!(p_pub.output_draft_ids.is_empty());
+        assert_eq!(p_pub.output_publish_ids, vec!["out-2"]);
+
+        // Union of multiple groups (deduplicated)
+        let p_both = resolve_group_grants(
+            grants_json,
+            &["writers".to_string(), "publishers".to_string()],
+            &inputs,
+            &outputs,
+        )
+        .unwrap();
+        assert_eq!(p_both.input_read_ids, vec!["in-1", "in-2"]);
+        assert_eq!(p_both.output_draft_ids, vec!["out-1"]);
+        assert_eq!(p_both.output_publish_ids, vec!["out-2"]);
+
+        // Unmatched groups yield empty grants
+        let p_none =
+            resolve_group_grants(grants_json, &["guests".to_string()], &inputs, &outputs).unwrap();
+        assert_eq!(p_none, UserPermissions::default());
+    }
+
+    #[test]
+    fn id_token_claims_accepts_groups_array_or_omitted() {
+        let with_groups: IdTokenClaims = serde_json::from_value(serde_json::json!({
+            "iss": "https://auth.example.com",
+            "sub": "user-1",
+            "email": "user@example.com",
+            "groups": ["writers", "admins"],
+            "aud": "client-1",
+            "exp": 9999999999_i64
+        }))
+        .unwrap();
+        assert_eq!(
+            with_groups.groups,
+            Some(vec!["writers".to_string(), "admins".to_string()])
+        );
+
+        let without_groups: IdTokenClaims = serde_json::from_value(serde_json::json!({
+            "iss": "https://auth.example.com",
+            "sub": "user-1",
+            "aud": "client-1",
+            "exp": 9999999999_i64
+        }))
+        .unwrap();
+        assert_eq!(without_groups.groups, None);
     }
 }

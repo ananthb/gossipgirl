@@ -109,8 +109,8 @@ pub fn verify_token(
 
 /// Resolve the HMAC signing secret from env, falling back to a fixed dev key
 /// strictly when `DEV_MODE` is enabled.
-pub fn signing_secret(env: &Env) -> Result<Vec<u8>> {
-    if let Some(s) = crate::helpers::secret_opt(env, "TOKEN_SIGNING_SECRET") {
+pub async fn signing_secret(env: &Env) -> Result<Vec<u8>> {
+    if let Some(s) = crate::helpers::secret_async(env, "TOKEN_SIGNING_SECRET").await {
         return Ok(s.into_bytes());
     }
     if crate::helpers::is_dev_mode(env) {
@@ -141,8 +141,8 @@ pub fn decode_aes_key(raw: &str) -> Result<[u8; 32]> {
     Ok(key)
 }
 
-fn encryption_key_bytes(env: &Env) -> Result<[u8; 32]> {
-    if let Some(raw) = crate::helpers::secret_opt(env, "ENCRYPTION_KEY") {
+async fn encryption_key_bytes(env: &Env) -> Result<[u8; 32]> {
+    if let Some(raw) = crate::helpers::secret_async(env, "ENCRYPTION_KEY").await {
         return decode_aes_key(&raw);
     }
     if crate::helpers::is_dev_mode(env) {
@@ -194,7 +194,7 @@ fn aes_gcm_params(iv: &[u8]) -> Result<js_sys::Object> {
 /// Encrypt a secret string using AES-256-GCM via WebCrypto `SubtleCrypto`.
 /// Returns `v1:<iv_b64url>:<ciphertext_b64url>`.
 pub async fn encrypt_secret(env: &Env, plaintext: &str) -> Result<String> {
-    let key_bytes = encryption_key_bytes(env)?;
+    let key_bytes = encryption_key_bytes(env).await?;
     let key = import_aes_gcm_key(&key_bytes, &["encrypt"]).await?;
     let mut iv = [0u8; 12];
     getrandom::fill(&mut iv).map_err(|e| Error::from(format!("getrandom iv: {e}")))?;
@@ -230,7 +230,7 @@ pub async fn decrypt_secret(env: &Env, encoded: &str) -> Result<String> {
     let ct = URL_SAFE_NO_PAD
         .decode(ct_b64)
         .map_err(|_| Error::from("Invalid encrypted secret ciphertext"))?;
-    let key_bytes = encryption_key_bytes(env)?;
+    let key_bytes = encryption_key_bytes(env).await?;
     let key = import_aes_gcm_key(&key_bytes, &["decrypt"]).await?;
     let params = aes_gcm_params(&iv)?;
     let subtle = subtle_crypto()?;

@@ -68,36 +68,26 @@ ENVIRONMENT = "production"
 #   SIGNUP_DOMAINS           Comma-separated allowed Origin domains for /api/site-subscription
 #   OIDC_ISSUER              Generic OIDC issuer URL (e.g. https://auth.example.com/application/o/gossipgirl/)
 #   OIDC_CLIENT_ID           OIDC client ID
-#   OIDC_SCOPES              Optional space-separated scopes (default: "openid email profile")
+#   OIDC_SCOPES              Optional space-separated scopes (default: "openid email profile groups")
 #   OIDC_ADMIN_EMAILS        Comma-separated email addresses promoted to admin on login
+#   OIDC_ADMIN_GROUPS        Comma-separated OIDC group names promoted to admin on login
+#   OIDC_GROUP_GRANTS        Optional JSON map of OIDC group -> {"readInputs":[...],"draftOutputs":[...],"publishOutputs":[...]} ("*" or exact names)
 #   TURNSTILE_SITE_KEY       Optional Cloudflare Turnstile site key for public signup forms
 #   AI_MODEL                 Optional Workers AI model (default: @cf/meta/llama-4-scout-17b-16e-instruct)
 #   DEV_MODE                 Set to "1" or "true" in local dev ONLY (enables /auth/dev-login & AI stub)
 #
-# Secrets (set via `wrangler secret put`):
+# Secrets (set via `wrangler secret put` or `[[secrets_store_secrets]]` bindings):
 #   OIDC_CLIENT_SECRET       OIDC confidential client secret (optional if public PKCE client)
 #   TOKEN_SIGNING_SECRET     HMAC-SHA256 secret for opt-in / unsubscribe / manage links
 #   ENCRYPTION_KEY           32-byte key (base64 or hex) for AES-256-GCM sealing of input tokens
 #   TURNSTILE_SECRET_KEY     Optional Cloudflare Turnstile secret key
+#
+# Example Cloudflare Secrets Store bindings (resolved automatically by `secret_async`):
+# [[secrets_store_secrets]]
+# binding = "TOKEN_SIGNING_SECRET"
+# store_id = "00000000000000000000000000000000"
+# secret_name = "gossipgirl-token-signing-secret"
 
-[previews.vars]
-ENVIRONMENT = "preview"
-
-[[previews.d1_databases]]
-binding = "DB"
-database_name = "gossipgirl-preview"
-database_id = "00000000-0000-0000-0000-000000000000"
-
-[[previews.queues.producers]]
-binding = "SEND_QUEUE"
-queue = "gossipgirl-send-preview"
-
-[[previews.r2_buckets]]
-binding = "MEDIA"
-bucket_name = "gossipgirl-media-preview"
-
-[[previews.send_email]]
-name = "EMAIL"
-
-[previews.ai]
-binding = "AI"
+# Empty [previews] block so Cloudflare Workers Builds PR previews use defaults
+# without trying to bind placeholder preview D1/Queue/R2 resources.
+[previews]
