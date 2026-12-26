@@ -11,11 +11,11 @@ command = "./scripts/build-worker.sh"
 [assets]
 directory = "./public"
 
-# D1 database — replace database_id after running `wrangler d1 create gossipgirl`.
+# D1 database — forks: replace `database_id` after running `wrangler d1 create gossipgirl`.
 [[d1_databases]]
 binding = "DB"
 database_name = "gossipgirl"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "713d4b6a-3067-4b95-99dc-908fa4c20fee"
 
 # Queue for asynchronous issue delivery fan-out and terminal failure tracking.
 [[queues.producers]]
@@ -47,6 +47,22 @@ name = "EMAIL"
 # Workers AI binding for scheduled digest consolidation.
 [ai]
 binding = "AI"
+
+# Account Secrets Store bindings — forks: replace `store_id` or remove and use `wrangler secret put`.
+[[secrets_store_secrets]]
+binding = "OIDC_CLIENT_SECRET"
+store_id = "b05909cc85d54c9ca0b124bd2f557444"
+secret_name = "gossipgirl-oidc-client-secret"
+
+[[secrets_store_secrets]]
+binding = "TOKEN_SIGNING_SECRET"
+store_id = "b05909cc85d54c9ca0b124bd2f557444"
+secret_name = "gossipgirl-session-secret"
+
+[[secrets_store_secrets]]
+binding = "ENCRYPTION_KEY"
+store_id = "b05909cc85d54c9ca0b124bd2f557444"
+secret_name = "gossipgirl-encryption-key"
 
 # Hourly cron trigger; individual digests match their own 5-field UTC cron expression.
 [triggers]
