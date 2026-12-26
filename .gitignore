@@ -1,0 +1,33 @@
+# Build artifacts
+/target/
+/build/
+/pkg/
+
+# Dependencies
+node_modules/
+
+# Environment files
+.env
+.dev.vars
+
+# Nix
+result
+.direnv/
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Wrangler
+.wrangler/
+
+# cachix/git-hooks.nix
+.pre-commit-config.yaml
+
+# Frontend build artifacts
+public/app.js
+frontend/elm-stuff/

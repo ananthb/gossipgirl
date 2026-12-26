@@ -1,0 +1,141 @@
+/* Design tokens for GossipGirl.
+ *
+ * Editorial paper & ink aesthetic: warm newsprint paper surface, crisp ink
+ * typography, crimson-terracotta editorial accent, and full light/dark mode
+ * support via `[data-theme="dark"]` and `[data-theme="system"]`.
+ */
+
+:root {
+  --font-serif: "Newsreader", "Iowan Old Style", "Georgia", "Times New Roman", serif;
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  /* Editorial paper & ink palette (light). */
+  --bg: #f8f5ef;
+  --bg-1: #fffdf9;
+  --bg-2: #f1ece2;
+  --bg-inset: #e8e1d5;
+  --fg: #1c1917;
+  --fg-1: #44403c;
+  --fg-2: #78716c;
+  --fg-3: #a8a29e;
+  --line: #e4ddd1;
+  --line-2: #d2c8b8;
+
+  /* Editorial accent (deep vermilion ink). */
+  --accent: #b83b2a;
+  --accent-hover: #9c2f20;
+  --accent-soft: #fae7e4;
+  --accent-fg: #fffaf8;
+  --accent-ring: color-mix(in oklab, var(--accent) 28%, transparent);
+
+  /* Semantic & permission tones. */
+  --ok: #2e7d4f;
+  --ok-soft: #e3f3e9;
+  --warn: #b47412;
+  --warn-soft: #fbf0d9;
+  --bad: #c43d2c;
+  --bad-soft: #fbe5e2;
+  --info: #2d62a8;
+  --info-soft: #e3eefb;
+
+  /* Permission badge colors: read / draft / publish. */
+  --perm-read: #2d62a8;
+  --perm-read-soft: #e3eefb;
+  --perm-draft: #a36510;
+  --perm-draft-soft: #fbf0d9;
+  --perm-publish: #2e7d4f;
+  --perm-publish-soft: #e3f3e9;
+
+  /* Geometry. */
+  --r-xs: 4px;
+  --r-sm: 7px;
+  --r-md: 11px;
+  --r-lg: 16px;
+  --r-pill: 999px;
+
+  --shadow-sm: 0 1px 2px rgba(28, 25, 23, 0.05), 0 1px 1px rgba(28, 25, 23, 0.03);
+  --shadow-md: 0 8px 24px rgba(28, 25, 23, 0.08), 0 2px 6px rgba(28, 25, 23, 0.04);
+
+  --sidebar-w: 248px;
+  --header-h: 58px;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur: 160ms;
+
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --bg: #141210;
+  --bg-1: #1c1916;
+  --bg-2: #25211d;
+  --bg-inset: #0e0d0b;
+  --fg: #f4efe6;
+  --fg-1: #cfc6ba;
+  --fg-2: #9b9185;
+  --fg-3: #6c6358;
+  --line: #302a23;
+  --line-2: #433a30;
+
+  --accent: #e06a56;
+  --accent-hover: #eb806e;
+  --accent-soft: #381e1a;
+  --accent-fg: #1b1210;
+
+  --ok: #58b97e;
+  --ok-soft: #1a2e22;
+  --warn: #e0a848;
+  --warn-soft: #332710;
+  --bad: #ef7464;
+  --bad-soft: #381e1a;
+  --info: #70a7ee;
+  --info-soft: #172638;
+
+  --perm-read: #70a7ee;
+  --perm-read-soft: #172638;
+  --perm-draft: #e0a848;
+  --perm-draft-soft: #332710;
+  --perm-publish: #58b97e;
+  --perm-publish-soft: #1a2e22;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.55);
+
+  color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-theme="system"] {
+    --bg: #141210;
+    --bg-1: #1c1916;
+    --bg-2: #25211d;
+    --bg-inset: #0e0d0b;
+    --fg: #f4efe6;
+    --fg-1: #cfc6ba;
+    --fg-2: #9b9185;
+    --fg-3: #6c6358;
+    --line: #302a23;
+    --line-2: #433a30;
+    --accent: #e06a56;
+    --accent-hover: #eb806e;
+    --accent-soft: #381e1a;
+    --accent-fg: #1b1210;
+    --ok: #58b97e;
+    --ok-soft: #1a2e22;
+    --warn: #e0a848;
+    --warn-soft: #332710;
+    --bad: #ef7464;
+    --bad-soft: #381e1a;
+    --info: #70a7ee;
+    --info-soft: #172638;
+    --perm-read: #70a7ee;
+    --perm-read-soft: #172638;
+    --perm-draft: #e0a848;
+    --perm-draft-soft: #332710;
+    --perm-publish: #58b97e;
+    --perm-publish-soft: #1a2e22;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
+    --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.55);
+    color-scheme: dark;
+  }
+}

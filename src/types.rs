@@ -1,0 +1,113 @@
+//! Shared domain types serialized across the API, queue, and D1 layers.
+
+use serde::{Deserialize, Serialize};
+
+/// Authenticated team user role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UserRole {
+    Admin,
+    Editor,
+    Viewer,
+}
+
+impl UserRole {
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "admin" => Self::Admin,
+            "viewer" => Self::Viewer,
+            _ => Self::Editor,
+        }
+    }
+
+    pub fn as_db(self) -> &'static str {
+        match self {
+            Self::Admin => "admin",
+            Self::Editor => "editor",
+            Self::Viewer => "viewer",
+        }
+    }
+
+    pub fn is_admin(self) -> bool {
+        matches!(self, Self::Admin)
+    }
+}
+
+/// Team user account.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct User {
+    pub id: String,
+    pub oidc_sub: Option<String>,
+    pub email: String,
+    pub name: Option<String>,
+    pub role: UserRole,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Effective RBAC grants for a user.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserPermissions {
+    pub input_read_ids: Vec<String>,
+    pub output_draft_ids: Vec<String>,
+    pub output_publish_ids: Vec<String>,
+}
+
+/// Queue message for delivering a single issue to a single subscriber.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendDeliveryJob {
+    pub delivery_id: String,
+    pub issue_id: String,
+    pub output_id: String,
+    pub subscriber_id: String,
+    pub email: String,
+}
+
+/// Content item pulled from a read-only input.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentItem {
+    pub item_key: String,
+    pub title: String,
+    pub url: String,
+    pub published_at: Option<String>,
+    pub event_date: Option<String>,
+    pub summary: String,
+    pub tags: Vec<String>,
+}
+
+/// Git provider flavor supported by `hugo_git` inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GitProvider {
+    Github,
+    Forgejo,
+}
+
+/// Configuration JSON stored on a `hugo_git` input row.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HugoGitConfig {
+    pub provider: GitProvider,
+    #[serde(default)]
+    pub api_base: Option<String>,
+    pub repo: String,
+    #[serde(default = "default_branch")]
+    pub branch: String,
+    #[serde(default = "default_content_paths")]
+    pub content_paths: Vec<String>,
+    pub site_base_url: String,
+    #[serde(default)]
+    pub include_sections: Vec<String>,
+}
+
+fn default_branch() -> String {
+    "main".to_string()
+}
+
+fn default_content_paths() -> Vec<String> {
+    vec!["content".to_string()]
+}

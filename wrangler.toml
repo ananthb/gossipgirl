@@ -1,0 +1,103 @@
+name = "gossipgirl"
+main = "build/index.js"
+compatibility_date = "2024-01-01"
+keep_vars = true
+
+[build]
+command = "./scripts/build-worker.sh"
+
+# Static assets served directly by Cloudflare's edge (Elm bundle, CSS, icons).
+# Unmatched paths fall through to the Worker so SPA routes serve the HTML shell.
+[assets]
+directory = "./public"
+
+# D1 database — replace database_id after running `wrangler d1 create gossipgirl`.
+[[d1_databases]]
+binding = "DB"
+database_name = "gossipgirl"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+# Queue for asynchronous issue delivery fan-out and terminal failure tracking.
+[[queues.producers]]
+binding = "SEND_QUEUE"
+queue = "gossipgirl-send"
+
+[[queues.consumers]]
+queue = "gossipgirl-send"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 3
+dead_letter_queue = "gossipgirl-send-dlq"
+
+[[queues.consumers]]
+queue = "gossipgirl-send-dlq"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 2
+
+# R2 bucket for uploaded newsletter images.
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "gossipgirl-media"
+
+# Outbound email binding (Cloudflare Email Service).
+[[send_email]]
+name = "EMAIL"
+
+# Workers AI binding for scheduled digest consolidation.
+[ai]
+binding = "AI"
+
+# Hourly cron trigger; individual digests match their own 5-field UTC cron expression.
+[triggers]
+crons = ["0 * * * *"]
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+
+[vars]
+ENVIRONMENT = "production"
+
+# Optional / required runtime vars (set in Dashboard or via wrangler):
+#   PUBLIC_BASE_URL          e.g. https://lists.example.com
+#   APP_NAME                 UI / email brand name (default: GossipGirl)
+#   DEFAULT_FROM_EMAIL       Fallback From address, e.g. hello@example.com
+#   DEFAULT_FROM_NAME        Fallback From display name, e.g. GossipGirl
+#   LOGO_URL                 Optional public logo URL for email headers
+#   SIGNUP_DOMAINS           Comma-separated allowed Origin domains for /api/site-subscription
+#   OIDC_ISSUER              Generic OIDC issuer URL (e.g. https://auth.example.com/application/o/gossipgirl/)
+#   OIDC_CLIENT_ID           OIDC client ID
+#   OIDC_SCOPES              Optional space-separated scopes (default: "openid email profile")
+#   OIDC_ADMIN_EMAILS        Comma-separated email addresses promoted to admin on login
+#   TURNSTILE_SITE_KEY       Optional Cloudflare Turnstile site key for public signup forms
+#   AI_MODEL                 Optional Workers AI model (default: @cf/meta/llama-4-scout-17b-16e-instruct)
+#   DEV_MODE                 Set to "1" or "true" in local dev ONLY (enables /auth/dev-login & AI stub)
+#
+# Secrets (set via `wrangler secret put`):
+#   OIDC_CLIENT_SECRET       OIDC confidential client secret (optional if public PKCE client)
+#   TOKEN_SIGNING_SECRET     HMAC-SHA256 secret for opt-in / unsubscribe / manage links
+#   ENCRYPTION_KEY           32-byte key (base64 or hex) for AES-256-GCM sealing of input tokens
+#   TURNSTILE_SECRET_KEY     Optional Cloudflare Turnstile secret key
+
+[previews.vars]
+ENVIRONMENT = "preview"
+
+[[previews.d1_databases]]
+binding = "DB"
+database_name = "gossipgirl-preview"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[[previews.queues.producers]]
+binding = "SEND_QUEUE"
+queue = "gossipgirl-send-preview"
+
+[[previews.r2_buckets]]
+binding = "MEDIA"
+bucket_name = "gossipgirl-media-preview"
+
+[[previews.send_email]]
+name = "EMAIL"
+
+[previews.ai]
+binding = "AI"

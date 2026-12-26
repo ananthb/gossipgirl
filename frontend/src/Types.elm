@@ -1,0 +1,411 @@
+module Types exposing
+    ( Bootstrap
+    , DigestDryRunResult
+    , DigestRule
+    , FetchedItem
+    , InputSource
+    , Issue
+    , OutputChannel
+    , Permissions
+    , Stats
+    , Subscriber
+    , TeamUser
+    , TestFetchResult
+    , User
+    , bootstrapDecoder
+    , canDraftOutput
+    , canPublishAllOutputs
+    , canPublishOutput
+    , canReadInput
+    , digestDryRunDecoder
+    , digestRuleDecoder
+    , emptyPermissions
+    , fetchedItemDecoder
+    , inputSourceDecoder
+    , issueDecoder
+    , outputChannelDecoder
+    , permissionsDecoder
+    , subscriberDecoder
+    , teamUserDecoder
+    , testFetchResultDecoder
+    )
+
+{-| Core domain types, permission predicates, and JSON decoders.
+-}
+
+import Json.Decode as D exposing (Decoder)
+
+
+type alias Bootstrap =
+    { appName : String
+    , authenticated : Bool
+    , devMode : Bool
+    , loginUrl : String
+    , user : Maybe User
+    , permissions : Permissions
+    , stats : Stats
+    }
+
+
+type alias User =
+    { id : String
+    , email : String
+    , name : String
+    , isAdmin : Bool
+    }
+
+
+type alias Permissions =
+    { inputReadIds : List String
+    , outputDraftIds : List String
+    , outputPublishIds : List String
+    }
+
+
+type alias Stats =
+    { inputs : Int
+    , outputs : Int
+    , subscribers : Int
+    , issues : Int
+    , digests : Int
+    }
+
+
+type alias InputSource =
+    { id : String
+    , name : String
+    , provider : String
+    , baseUrl : String
+    , repo : String
+    , branch : String
+    , contentGlob : String
+    , siteBaseUrl : String
+    , hasToken : Bool
+    , createdAt : String
+    }
+
+
+type alias FetchedItem =
+    { title : String
+    , url : String
+    , date : String
+    , summary : String
+    , path : String
+    }
+
+
+type alias TestFetchResult =
+    { inputId : String
+    , count : Int
+    , items : List FetchedItem
+    }
+
+
+type alias OutputChannel =
+    { id : String
+    , name : String
+    , description : String
+    , fromEmail : String
+    , optin : String
+    , subscriberCount : Int
+    , createdAt : String
+    }
+
+
+type alias Issue =
+    { id : String
+    , subject : String
+    , bodyMarkdown : String
+    , status : String
+    , outputIds : List String
+    , sentCount : Int
+    , totalRecipients : Int
+    , createdAt : String
+    , publishedAt : Maybe String
+    }
+
+
+type alias DigestRule =
+    { id : String
+    , name : String
+    , inputIds : List String
+    , outputIds : List String
+    , filterMode : String
+    , upcomingDays : Int
+    , cronSchedule : String
+    , aiEnabled : Bool
+    , aiPrompt : String
+    , approvalMode : String
+    , enabled : Bool
+    , lastRunAt : Maybe String
+    }
+
+
+type alias DigestDryRunResult =
+    { digestId : String
+    , items : List FetchedItem
+    , draftedSubject : String
+    , draftedBody : String
+    }
+
+
+type alias Subscriber =
+    { id : String
+    , email : String
+    , name : String
+    , status : String
+    , outputIds : List String
+    , createdAt : String
+    }
+
+
+type alias TeamUser =
+    { id : String
+    , email : String
+    , name : String
+    , isAdmin : Bool
+    , permissions : Permissions
+    }
+
+
+emptyPermissions : Permissions
+emptyPermissions =
+    { inputReadIds = []
+    , outputDraftIds = []
+    , outputPublishIds = []
+    }
+
+
+
+-- PERMISSIONS
+
+
+canReadInput : Maybe User -> Permissions -> String -> Bool
+canReadInput maybeUser perms inputId =
+    case maybeUser of
+        Just u ->
+            u.isAdmin || List.member inputId perms.inputReadIds
+
+        Nothing ->
+            False
+
+
+canDraftOutput : Maybe User -> Permissions -> String -> Bool
+canDraftOutput maybeUser perms outputId =
+    case maybeUser of
+        Just u ->
+            u.isAdmin
+                || List.member outputId perms.outputDraftIds
+                || List.member outputId perms.outputPublishIds
+
+        Nothing ->
+            False
+
+
+canPublishOutput : Maybe User -> Permissions -> String -> Bool
+canPublishOutput maybeUser perms outputId =
+    case maybeUser of
+        Just u ->
+            u.isAdmin || List.member outputId perms.outputPublishIds
+
+        Nothing ->
+            False
+
+
+canPublishAllOutputs : Maybe User -> Permissions -> List String -> Bool
+canPublishAllOutputs maybeUser perms outputIds =
+    case maybeUser of
+        Just u ->
+            if u.isAdmin then
+                True
+
+            else
+                not (List.isEmpty outputIds)
+                    && List.all (\oid -> List.member oid perms.outputPublishIds) outputIds
+
+        Nothing ->
+            False
+
+
+
+-- DECODER HELPERS
+
+
+fieldEither : String -> String -> Decoder a -> Decoder a
+fieldEither primary fallback dec =
+    D.oneOf
+        [ D.field primary dec
+        , D.field fallback dec
+        ]
+
+
+optFieldEither : String -> String -> Decoder a -> a -> Decoder a
+optFieldEither primary fallback dec defaultVal =
+    D.oneOf
+        [ D.field primary (D.nullable dec) |> D.map (Maybe.withDefault defaultVal)
+        , D.field fallback (D.nullable dec) |> D.map (Maybe.withDefault defaultVal)
+        , D.succeed defaultVal
+        ]
+
+
+maybeFieldEither : String -> String -> Decoder a -> Decoder (Maybe a)
+maybeFieldEither primary fallback dec =
+    D.oneOf
+        [ D.field primary (D.nullable dec)
+        , D.field fallback (D.nullable dec)
+        , D.succeed Nothing
+        ]
+
+
+andMap : Decoder a -> Decoder (a -> b) -> Decoder b
+andMap =
+    D.map2 (|>)
+
+
+
+-- DECODERS
+
+
+bootstrapDecoder : Decoder Bootstrap
+bootstrapDecoder =
+    D.succeed Bootstrap
+        |> andMap (optFieldEither "appName" "app_name" D.string "GossipGirl")
+        |> andMap (optFieldEither "authenticated" "authenticated" D.bool False)
+        |> andMap (optFieldEither "devMode" "dev_mode" D.bool False)
+        |> andMap (optFieldEither "loginUrl" "login_url" D.string "/auth/login")
+        |> andMap (maybeFieldEither "user" "user" userDecoder)
+        |> andMap (optFieldEither "permissions" "permissions" permissionsDecoder emptyPermissions)
+        |> andMap (optFieldEither "stats" "stats" statsDecoder { inputs = 0, outputs = 0, subscribers = 0, issues = 0, digests = 0 })
+
+
+userDecoder : Decoder User
+userDecoder =
+    D.succeed User
+        |> andMap (D.field "id" D.string)
+        |> andMap (D.field "email" D.string)
+        |> andMap (optFieldEither "name" "name" D.string "")
+        |> andMap (optFieldEither "isAdmin" "is_admin" D.bool False)
+
+
+permissionsDecoder : Decoder Permissions
+permissionsDecoder =
+    D.succeed Permissions
+        |> andMap (optFieldEither "inputReadIds" "input_read_ids" (D.list D.string) [])
+        |> andMap (optFieldEither "outputDraftIds" "output_draft_ids" (D.list D.string) [])
+        |> andMap (optFieldEither "outputPublishIds" "output_publish_ids" (D.list D.string) [])
+
+
+statsDecoder : Decoder Stats
+statsDecoder =
+    D.succeed Stats
+        |> andMap (optFieldEither "inputs" "inputs" D.int 0)
+        |> andMap (optFieldEither "outputs" "outputs" D.int 0)
+        |> andMap (optFieldEither "subscribers" "subscribers" D.int 0)
+        |> andMap (optFieldEither "issues" "issues" D.int 0)
+        |> andMap (optFieldEither "digests" "digests" D.int 0)
+
+
+inputSourceDecoder : Decoder InputSource
+inputSourceDecoder =
+    D.succeed InputSource
+        |> andMap (D.field "id" D.string)
+        |> andMap (optFieldEither "name" "name" D.string "")
+        |> andMap (optFieldEither "provider" "provider" D.string "github")
+        |> andMap (optFieldEither "baseUrl" "base_url" D.string "")
+        |> andMap (optFieldEither "repo" "repo" D.string "")
+        |> andMap (optFieldEither "branch" "branch" D.string "main")
+        |> andMap (optFieldEither "contentGlob" "content_glob" D.string "content/**/*.md")
+        |> andMap (optFieldEither "siteBaseUrl" "site_base_url" D.string "")
+        |> andMap (optFieldEither "hasToken" "has_token" D.bool False)
+        |> andMap (optFieldEither "createdAt" "created_at" D.string "")
+
+
+fetchedItemDecoder : Decoder FetchedItem
+fetchedItemDecoder =
+    D.succeed FetchedItem
+        |> andMap (optFieldEither "title" "title" D.string "(Untitled)")
+        |> andMap (optFieldEither "url" "url" D.string "")
+        |> andMap (optFieldEither "date" "date" D.string "")
+        |> andMap (optFieldEither "summary" "summary" D.string "")
+        |> andMap (optFieldEither "path" "path" D.string "")
+
+
+testFetchResultDecoder : String -> Decoder TestFetchResult
+testFetchResultDecoder fallbackId =
+    D.succeed TestFetchResult
+        |> andMap (optFieldEither "inputId" "input_id" D.string fallbackId)
+        |> andMap (optFieldEither "count" "count" D.int 0)
+        |> andMap (optFieldEither "items" "items" (D.list fetchedItemDecoder) [])
+
+
+outputChannelDecoder : Decoder OutputChannel
+outputChannelDecoder =
+    D.succeed OutputChannel
+        |> andMap (D.field "id" D.string)
+        |> andMap (D.field "name" D.string)
+        |> andMap (optFieldEither "description" "description" D.string "")
+        |> andMap (optFieldEither "fromEmail" "from_email" D.string "")
+        |> andMap (optFieldEither "optin" "optin" D.string "double")
+        |> andMap (optFieldEither "subscriberCount" "subscriber_count" D.int 0)
+        |> andMap (optFieldEither "createdAt" "created_at" D.string "")
+
+
+issueDecoder : Decoder Issue
+issueDecoder =
+    D.succeed Issue
+        |> andMap (D.field "id" D.string)
+        |> andMap (D.field "subject" D.string)
+        |> andMap (optFieldEither "bodyMarkdown" "body_markdown" D.string "")
+        |> andMap (optFieldEither "status" "status" D.string "draft")
+        |> andMap (optFieldEither "outputIds" "output_ids" (D.list D.string) [])
+        |> andMap (optFieldEither "sentCount" "sent_count" D.int 0)
+        |> andMap (optFieldEither "totalRecipients" "total_recipients" D.int 0)
+        |> andMap (optFieldEither "createdAt" "created_at" D.string "")
+        |> andMap (maybeFieldEither "publishedAt" "published_at" D.string)
+
+
+digestRuleDecoder : Decoder DigestRule
+digestRuleDecoder =
+    D.succeed DigestRule
+        |> andMap (D.field "id" D.string)
+        |> andMap (D.field "name" D.string)
+        |> andMap (optFieldEither "inputIds" "input_ids" (D.list D.string) [])
+        |> andMap (optFieldEither "outputIds" "output_ids" (D.list D.string) [])
+        |> andMap (optFieldEither "filterMode" "filter_mode" D.string "published_since_last_run")
+        |> andMap (optFieldEither "upcomingDays" "upcoming_days" D.int 7)
+        |> andMap (optFieldEither "cronSchedule" "cron_schedule" D.string "0 9 * * 1")
+        |> andMap (optFieldEither "aiEnabled" "ai_enabled" D.bool False)
+        |> andMap (optFieldEither "aiPrompt" "ai_prompt" D.string "")
+        |> andMap (optFieldEither "approvalMode" "approval_mode" D.string "draft")
+        |> andMap (optFieldEither "enabled" "enabled" D.bool True)
+        |> andMap (maybeFieldEither "lastRunAt" "last_run_at" D.string)
+
+
+digestDryRunDecoder : String -> Decoder DigestDryRunResult
+digestDryRunDecoder fallbackId =
+    D.succeed DigestDryRunResult
+        |> andMap (optFieldEither "digestId" "digest_id" D.string fallbackId)
+        |> andMap (optFieldEither "items" "items" (D.list fetchedItemDecoder) [])
+        |> andMap (optFieldEither "draftedSubject" "drafted_subject" D.string "")
+        |> andMap (optFieldEither "draftedBody" "drafted_body" D.string "")
+
+
+subscriberDecoder : Decoder Subscriber
+subscriberDecoder =
+    D.succeed Subscriber
+        |> andMap (D.field "id" D.string)
+        |> andMap (D.field "email" D.string)
+        |> andMap (optFieldEither "name" "name" D.string "")
+        |> andMap (optFieldEither "status" "status" D.string "confirmed")
+        |> andMap (optFieldEither "outputIds" "output_ids" (D.list D.string) [])
+        |> andMap (optFieldEither "createdAt" "created_at" D.string "")
+
+
+teamUserDecoder : Decoder TeamUser
+teamUserDecoder =
+    D.succeed TeamUser
+        |> andMap (D.field "id" D.string)
+        |> andMap (D.field "email" D.string)
+        |> andMap (optFieldEither "name" "name" D.string "")
+        |> andMap (optFieldEither "isAdmin" "is_admin" D.bool False)
+        |> andMap (fieldEither "permissions" "permissions" permissionsDecoder |> D.maybe |> D.map (Maybe.withDefault emptyPermissions))

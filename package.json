@@ -1,0 +1,19 @@
+{
+  "name": "gossipgirl",
+  "version": "0.1.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "build:frontend": "./scripts/build-frontend.sh",
+    "build:frontend:dev": "./scripts/build-frontend.sh dev",
+    "build:worker": "./scripts/build-worker.sh",
+    "dev": "wrangler dev",
+    "deploy": "./scripts/build-worker.sh && wrangler deploy"
+  },
+  "dependencies": {
+    "elm": "0.19.2-0"
+  },
+  "devDependencies": {
+    "wrangler": "^4"
+  }
+}

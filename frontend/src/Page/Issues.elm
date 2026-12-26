@@ -1,0 +1,481 @@
+module Page.Issues exposing (Model, Msg, init, load, update, view)
+
+{-| Markdown newsletter issues: compose, edit, test-send, and publish.
+-}
+
+import Api
+import Html exposing (Html, button, div, form, h2, input, label, p, span, table, tbody, td, text, textarea, th, thead, tr)
+import Html.Attributes exposing (checked, class, disabled, placeholder, required, title, type_, value)
+import Html.Events exposing (onCheck, onClick, onInput, onSubmit)
+import Http
+import RemoteData exposing (WebData)
+import Types exposing (Bootstrap, Issue, OutputChannel)
+import Ui
+
+
+type alias Model =
+    { issues : WebData (List Issue)
+    , outputs : WebData (List OutputChannel)
+    , editingId : Maybe String
+    , showForm : Bool
+    , subject : String
+    , bodyMarkdown : String
+    , selectedOutputIds : List String
+    , testEmail : String
+    , saving : Bool
+    , busyIssueId : Maybe String
+    , feedback : Maybe ( String, String )
+    }
+
+
+type Msg
+    = GotIssues (Result Http.Error (List Issue))
+    | GotOutputs (Result Http.Error (List OutputChannel))
+    | OpenNewForm
+    | OpenEditForm Issue
+    | CloseForm
+    | SetSubject String
+    | SetBodyMarkdown String
+    | ToggleOutput String
+    | SetTestEmail String
+    | SubmitForm
+    | SavedIssue (Result Http.Error Issue)
+    | DeleteIssue String
+    | DeletedIssue String (Result Http.Error ())
+    | TestSendIssue String
+    | TestSentIssue (Result Http.Error ())
+    | PublishIssue String
+    | PublishedIssue (Result Http.Error Issue)
+    | DismissFeedback
+
+
+init : Model
+init =
+    { issues = RemoteData.NotAsked
+    , outputs = RemoteData.NotAsked
+    , editingId = Nothing
+    , showForm = False
+    , subject = ""
+    , bodyMarkdown = ""
+    , selectedOutputIds = []
+    , testEmail = ""
+    , saving = False
+    , busyIssueId = Nothing
+    , feedback = Nothing
+    }
+
+
+load : Model -> ( Model, Cmd Msg )
+load model =
+    ( { model | issues = RemoteData.Loading, outputs = RemoteData.Loading }
+    , Cmd.batch
+        [ Api.getIssues GotIssues
+        , Api.getOutputs GotOutputs
+        ]
+    )
+
+
+update : Msg -> Model -> ( Model, Cmd Msg )
+update msg model =
+    case msg of
+        GotIssues result ->
+            ( { model | issues = RemoteData.fromResult result }, Cmd.none )
+
+        GotOutputs result ->
+            ( { model | outputs = RemoteData.fromResult result }, Cmd.none )
+
+        OpenNewForm ->
+            ( { model
+                | showForm = True
+                , editingId = Nothing
+                , subject = ""
+                , bodyMarkdown = ""
+                , selectedOutputIds = []
+                , feedback = Nothing
+              }
+            , Cmd.none
+            )
+
+        OpenEditForm issue ->
+            ( { model
+                | showForm = True
+                , editingId = Just issue.id
+                , subject = issue.subject
+                , bodyMarkdown = issue.bodyMarkdown
+                , selectedOutputIds = issue.outputIds
+                , feedback = Nothing
+              }
+            , Cmd.none
+            )
+
+        CloseForm ->
+            ( { model | showForm = False, editingId = Nothing }, Cmd.none )
+
+        SetSubject v ->
+            ( { model | subject = v }, Cmd.none )
+
+        SetBodyMarkdown v ->
+            ( { model | bodyMarkdown = v }, Cmd.none )
+
+        ToggleOutput id ->
+            ( { model | selectedOutputIds = Ui.toggleMember id model.selectedOutputIds }, Cmd.none )
+
+        SetTestEmail v ->
+            ( { model | testEmail = v }, Cmd.none )
+
+        SubmitForm ->
+            let
+                payload =
+                    { subject = String.trim model.subject
+                    , bodyMarkdown = model.bodyMarkdown
+                    , outputIds = model.selectedOutputIds
+                    }
+            in
+            ( { model | saving = True, feedback = Nothing }
+            , case model.editingId of
+                Just id ->
+                    Api.updateIssue id payload SavedIssue
+
+                Nothing ->
+                    Api.createIssue payload SavedIssue
+            )
+
+        SavedIssue (Ok saved) ->
+            let
+                upsert list =
+                    if List.any (\i -> i.id == saved.id) list then
+                        List.map
+                            (\i ->
+                                if i.id == saved.id then
+                                    saved
+
+                                else
+                                    i
+                            )
+                            list
+
+                    else
+                        saved :: list
+            in
+            ( { model
+                | issues = RemoteData.map upsert model.issues
+                , saving = False
+                , showForm = False
+                , editingId = Nothing
+                , subject = ""
+                , bodyMarkdown = ""
+                , selectedOutputIds = []
+                , feedback = Just ( "alert-ok", "Saved issue \"" ++ saved.subject ++ "\"." )
+              }
+            , Cmd.none
+            )
+
+        SavedIssue (Err err) ->
+            ( { model
+                | saving = False
+                , feedback = Just ( "alert-bad", Api.httpErrorToString err )
+              }
+            , Cmd.none
+            )
+
+        DeleteIssue id ->
+            ( { model | busyIssueId = Just id, feedback = Nothing }
+            , Api.deleteIssue id (DeletedIssue id)
+            )
+
+        DeletedIssue id (Ok ()) ->
+            ( { model
+                | busyIssueId = Nothing
+                , issues = RemoteData.map (List.filter (\i -> i.id /= id)) model.issues
+                , feedback = Just ( "alert-ok", "Issue deleted." )
+              }
+            , Cmd.none
+            )
+
+        DeletedIssue _ (Err err) ->
+            ( { model | busyIssueId = Nothing, feedback = Just ( "alert-bad", Api.httpErrorToString err ) }, Cmd.none )
+
+        TestSendIssue id ->
+            ( { model | busyIssueId = Just id, feedback = Nothing }
+            , Api.testSendIssue id model.testEmail TestSentIssue
+            )
+
+        TestSentIssue (Ok ()) ->
+            ( { model
+                | busyIssueId = Nothing
+                , feedback = Just ( "alert-ok", "Test email dispatched." )
+              }
+            , Cmd.none
+            )
+
+        TestSentIssue (Err err) ->
+            ( { model
+                | busyIssueId = Nothing
+                , feedback = Just ( "alert-bad", "Test send failed: " ++ Api.httpErrorToString err )
+              }
+            , Cmd.none
+            )
+
+        PublishIssue id ->
+            ( { model | busyIssueId = Just id, feedback = Nothing }
+            , Api.publishIssue id PublishedIssue
+            )
+
+        PublishedIssue (Ok updated) ->
+            ( { model
+                | busyIssueId = Nothing
+                , issues =
+                    RemoteData.map
+                        (List.map
+                            (\i ->
+                                if i.id == updated.id then
+                                    updated
+
+                                else
+                                    i
+                            )
+                        )
+                        model.issues
+                , feedback = Just ( "alert-ok", "Issue \"" ++ updated.subject ++ "\" published for delivery." )
+              }
+            , Cmd.none
+            )
+
+        PublishedIssue (Err err) ->
+            ( { model
+                | busyIssueId = Nothing
+                , feedback = Just ( "alert-bad", "Publish failed: " ++ Api.httpErrorToString err )
+              }
+            , Cmd.none
+            )
+
+        DismissFeedback ->
+            ( { model | feedback = Nothing }, Cmd.none )
+
+
+view : Bootstrap -> Model -> Html Msg
+view bootstrap model =
+    div [ class "page-wrap" ]
+        [ Ui.pageHeader
+            "Issues"
+            "Draft, test-send, and publish Markdown newsletters to your outputs."
+            [ button [ type_ "button", class "btn btn-primary", onClick OpenNewForm ] [ text "New Issue" ] ]
+        , case model.feedback of
+            Just ( variant, message ) ->
+                Ui.alertBanner variant message (Just DismissFeedback)
+
+            Nothing ->
+                text ""
+        , if model.showForm then
+            viewEditor model
+
+          else
+            text ""
+        , viewTestSendBar bootstrap model
+        , viewIssuesTable bootstrap model
+        ]
+
+
+viewTestSendBar : Bootstrap -> Model -> Html Msg
+viewTestSendBar bootstrap model =
+    let
+        placeholderEmail =
+            bootstrap.user
+                |> Maybe.map .email
+                |> Maybe.withDefault "editor@example.com"
+    in
+    div [ class "card" ]
+        [ div [ class "form-grid" ]
+            [ div [ class "field field-full" ]
+                [ label [] [ text "Test Send Recipient (optional — defaults to your account email)" ]
+                , input
+                    [ class "input"
+                    , type_ "email"
+                    , placeholder placeholderEmail
+                    , value model.testEmail
+                    , onInput SetTestEmail
+                    ]
+                    []
+                ]
+            ]
+        ]
+
+
+viewEditor : Model -> Html Msg
+viewEditor model =
+    let
+        outputs =
+            RemoteData.withDefault [] model.outputs
+    in
+    div [ class "card" ]
+        [ h2 []
+            [ text
+                (case model.editingId of
+                    Just _ ->
+                        "Edit Issue"
+
+                    Nothing ->
+                        "Compose New Issue"
+                )
+            ]
+        , form [ onSubmit SubmitForm ]
+            [ div [ class "form-grid" ]
+                [ div [ class "field field-full" ]
+                    [ label [] [ text "Subject" ]
+                    , input [ class "input", type_ "text", required True, placeholder "Issue #12 — Weekly Highlights", value model.subject, onInput SetSubject ] []
+                    ]
+                , div [ class "field field-full" ]
+                    [ label [] [ text "Target Outputs" ]
+                    , if List.isEmpty outputs then
+                        p [ class "muted small" ] [ text "No outputs available yet." ]
+
+                      else
+                        div [ class "check-group" ]
+                            (List.map
+                                (\o ->
+                                    label [ class "check-label" ]
+                                        [ input
+                                            [ type_ "checkbox"
+                                            , checked (List.member o.id model.selectedOutputIds)
+                                            , onCheck (\_ -> ToggleOutput o.id)
+                                            ]
+                                            []
+                                        , span [] [ text o.name ]
+                                        ]
+                                )
+                                outputs
+                            )
+                    ]
+                , div [ class "field field-full" ]
+                    [ label [] [ text "Body (Markdown)" ]
+                    , textarea
+                        [ class "textarea"
+                        , required True
+                        , placeholder "# Hello readers\n\nWrite your newsletter issue in Markdown…"
+                        , value model.bodyMarkdown
+                        , onInput SetBodyMarkdown
+                        ]
+                        []
+                    ]
+                ]
+            , div [ class "form-actions" ]
+                [ button [ type_ "button", class "btn", onClick CloseForm ] [ text "Cancel" ]
+                , button [ type_ "submit", class "btn btn-primary", disabled model.saving ]
+                    [ text
+                        (if model.saving then
+                            "Saving…"
+
+                         else
+                            "Save Issue"
+                        )
+                    ]
+                ]
+            ]
+        ]
+
+
+viewIssuesTable : Bootstrap -> Model -> Html Msg
+viewIssuesTable bootstrap model =
+    let
+        outputs =
+            RemoteData.withDefault [] model.outputs
+    in
+    case model.issues of
+        RemoteData.NotAsked ->
+            Ui.loadingCard "Loading issues…"
+
+        RemoteData.Loading ->
+            Ui.loadingCard "Loading issues…"
+
+        RemoteData.Failure err ->
+            Ui.errorCard (Api.httpErrorToString err)
+
+        RemoteData.Success issues ->
+            div [ class "card" ]
+                [ if List.isEmpty issues then
+                    Ui.emptyState "No issues yet. Compose your first Markdown newsletter issue."
+
+                  else
+                    div [ class "table-wrap" ]
+                        [ table []
+                            [ thead []
+                                [ tr []
+                                    [ th [] [ text "Subject" ]
+                                    , th [] [ text "Outputs" ]
+                                    , th [] [ text "Status" ]
+                                    , th [] [ text "Delivery" ]
+                                    , th [] [ text "Actions" ]
+                                    ]
+                                ]
+                            , tbody [] (List.map (viewIssueRow bootstrap outputs model.busyIssueId) issues)
+                            ]
+                        ]
+                ]
+
+
+viewIssueRow : Bootstrap -> List OutputChannel -> Maybe String -> Issue -> Html Msg
+viewIssueRow bootstrap outputs busyId issue =
+    let
+        isBusy =
+            busyId == Just issue.id
+
+        canPublish =
+            Types.canPublishAllOutputs bootstrap.user bootstrap.permissions issue.outputIds
+
+        isSent =
+            issue.status == "sent" || issue.status == "sending"
+
+        outputName oid =
+            outputs
+                |> List.filter (\o -> o.id == oid)
+                |> List.head
+                |> Maybe.map .name
+                |> Maybe.withDefault oid
+    in
+    tr []
+        [ td [] [ text issue.subject ]
+        , td []
+            [ div [ class "row-actions" ]
+                (List.map (\oid -> Ui.badge "" (outputName oid)) issue.outputIds)
+            ]
+        , td []
+            [ case issue.status of
+                "sent" ->
+                    Ui.badge "badge-ok" "sent"
+
+                "sending" ->
+                    Ui.badge "badge-warn" "sending"
+
+                "failed" ->
+                    Ui.badge "badge-bad" "failed"
+
+                _ ->
+                    Ui.badge "badge-draft" issue.status
+            ]
+        , td [ class "mono small" ]
+            [ text (String.fromInt issue.sentCount ++ " / " ++ String.fromInt issue.totalRecipients) ]
+        , td []
+            [ div [ class "row-actions" ]
+                [ button [ type_ "button", class "btn btn-sm", disabled (isBusy || isSent), onClick (OpenEditForm issue) ] [ text "Edit" ]
+                , button [ type_ "button", class "btn btn-sm", disabled isBusy, onClick (TestSendIssue issue.id) ] [ text "Test Send" ]
+                , if canPublish then
+                    button
+                        [ type_ "button"
+                        , class "btn btn-sm btn-primary"
+                        , disabled (isBusy || isSent || List.isEmpty issue.outputIds)
+                        , onClick (PublishIssue issue.id)
+                        ]
+                        [ text "Publish" ]
+
+                  else
+                    button
+                        [ type_ "button"
+                        , class "btn btn-sm"
+                        , disabled True
+                        , title "Requires publish permission on all target outputs"
+                        ]
+                        [ text "Publish" ]
+                , button [ type_ "button", class "btn btn-sm btn-danger", disabled isBusy, onClick (DeleteIssue issue.id) ] [ text "Delete" ]
+                ]
+            ]
+        ]

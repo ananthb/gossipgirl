@@ -1,0 +1,16 @@
+# Static asset caching headers.
+#
+# Admin SPA assets are served under fixed paths, so they must revalidate
+# on every deploy rather than being cached immutably.
+
+/app.js
+  Cache-Control: public, max-age=0, must-revalidate
+
+/boot.js
+  Cache-Control: public, max-age=0, must-revalidate
+
+/css/*
+  Cache-Control: public, max-age=0, must-revalidate
+
+/site-signup.js
+  Cache-Control: public, max-age=300

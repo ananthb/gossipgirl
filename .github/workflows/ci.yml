@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  frontend:
+    name: Frontend (Elm)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Elm
+        run: npm install --no-audit --no-fund elm@0.19.2-0
+      - name: Build Elm bundle
+        run: ./scripts/build-frontend.sh
+
+  cargo:
+    name: Cargo (fmt, test, clippy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Cache cargo build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+          restore-keys: cargo-${{ runner.os }}-
+      - name: Build frontend (for SRI hashes)
+        run: npm install --no-audit --no-fund elm@0.19.2-0 && ./scripts/build-frontend.sh
+      - name: cargo fmt
+        run: cargo fmt --check
+      - name: cargo test
+        run: cargo test --lib
+      - name: cargo clippy
+        run: cargo clippy --target wasm32-unknown-unknown --all-targets -- -D warnings
