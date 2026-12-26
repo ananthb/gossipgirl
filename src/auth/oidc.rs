@@ -16,7 +16,7 @@ use crate::crypto::subtle_crypto;
 use crate::db::{count_query, js_bool, js_i64, js_opt_str, row_str};
 use crate::helpers::{
     env_opt, generate_id, generate_token, is_dev_mode, json_error, json_response, normalize_email,
-    now_epoch_secs, now_iso, public_base_url, secret_async,
+    now_epoch_secs, now_iso, public_base_url, read_secret,
 };
 use crate::types::{UserPermissions, UserRole};
 
@@ -206,6 +206,26 @@ fn redirect_uri(env: &Env, req: &Request) -> String {
     format!("{}/auth/callback", public_base_url(env, Some(req)))
 }
 
+fn requires_client_secret(env: &Env) -> bool {
+    env_opt(env, "OIDC_REQUIRE_CLIENT_SECRET").as_deref() == Some("1")
+}
+
+fn missing_client_secret() -> Result<Response> {
+    json_error(
+        "oidc_client_secret_missing",
+        "The OIDC client secret is missing.",
+        503,
+    )
+}
+
+fn unavailable_client_secret() -> Result<Response> {
+    json_error(
+        "oidc_client_secret_unavailable",
+        "The OIDC client secret could not be read.",
+        503,
+    )
+}
+
 /// `GET /auth/login` — start Authorization Code + PKCE flow.
 pub async fn handle_login(req: Request, env: Env) -> Result<Response> {
     let Some(issuer) = env_opt(&env, "OIDC_ISSUER") else {
@@ -222,6 +242,14 @@ pub async fn handle_login(req: Request, env: Env) -> Result<Response> {
             503,
         );
     };
+    // Fail before redirecting to the provider if a confidential client cannot sign in.
+    if requires_client_secret(&env) {
+        match read_secret(&env, "OIDC_CLIENT_SECRET").await {
+            Ok(Some(_)) => {}
+            Ok(None) => return missing_client_secret(),
+            Err(_) => return unavailable_client_secret(),
+        }
+    }
     let scopes =
         env_opt(&env, "OIDC_SCOPES").unwrap_or_else(|| "openid email profile groups".to_string());
 
@@ -328,7 +356,11 @@ pub async fn handle_callback(req: Request, env: Env) -> Result<Response> {
         env_opt(&env, "OIDC_ISSUER").ok_or_else(|| Error::from("OIDC_ISSUER is not configured"))?;
     let client_id = env_opt(&env, "OIDC_CLIENT_ID")
         .ok_or_else(|| Error::from("OIDC_CLIENT_ID is not configured"))?;
-    let client_secret = secret_async(&env, "OIDC_CLIENT_SECRET").await;
+    let client_secret = match read_secret(&env, "OIDC_CLIENT_SECRET").await {
+        Ok(None) if requires_client_secret(&env) => return missing_client_secret(),
+        Ok(secret) => secret,
+        Err(_) => return unavailable_client_secret(),
+    };
     let discovery = fetch_discovery(&issuer).await?;
 
     let cb = redirect_uri(&env, &req);

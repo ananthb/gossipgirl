@@ -74,6 +74,7 @@ invocation_logs = true
 
 [vars]
 ENVIRONMENT = "production"
+OIDC_REQUIRE_CLIENT_SECRET = "1"
 
 # Optional / required runtime vars (set in Dashboard or via wrangler):
 #   PUBLIC_BASE_URL          e.g. https://lists.example.com

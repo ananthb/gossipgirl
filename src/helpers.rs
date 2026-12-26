@@ -82,41 +82,24 @@ pub fn env_opt(env: &Env, name: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Read a secret, env var, or Cloudflare Secrets Store binding (`[[secrets_store_secrets]]`)
-/// as a trimmed non-empty string.
-pub async fn secret_async(env: &Env, name: &str) -> Option<String> {
-    use wasm_bindgen::JsCast;
-
-    let binding =
-        js_sys::Reflect::get(env.as_ref(), &wasm_bindgen::JsValue::from_str(name)).ok()?;
+/// Resolve a plain Worker secret or an account Secrets Store binding.
+pub async fn read_secret(env: &Env, name: &str) -> Result<Option<String>> {
+    let binding = js_sys::Reflect::get(env.as_ref(), &wasm_bindgen::JsValue::from_str(name))?;
     if binding.is_undefined() || binding.is_null() {
-        return None;
+        return Ok(None);
     }
-    // Plain Worker secret or [vars] string.
-    if let Some(s) = binding.as_string() {
-        let trimmed = s.trim();
-        return if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        };
-    }
-    // Cloudflare Secrets Store binding: object exposing async `get(): Promise<string>`.
-    if !binding.is_object() {
-        return None;
-    }
-    let get_val = js_sys::Reflect::get(&binding, &wasm_bindgen::JsValue::from_str("get")).ok()?;
-    let get_fn: js_sys::Function = get_val.dyn_into().ok()?;
-    let promise_val = get_fn.call0(&binding).ok()?;
-    let promise: js_sys::Promise = promise_val.dyn_into().ok()?;
-    let resolved = wasm_bindgen_futures::JsFuture::from(promise).await.ok()?;
-    let s = resolved.as_string()?;
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        None
+    let value = if let Some(text) = binding.as_string() {
+        Some(text)
     } else {
-        Some(trimmed.to_string())
-    }
+        // The binding's JS constructor varies by runtime. Use the SDK's typed
+        // get() rather than checking its constructor or casting a cross-realm promise.
+        SecretStore::from(binding).get().await?
+    };
+    Ok(value.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()))
+}
+
+pub async fn secret_async(env: &Env, name: &str) -> Option<String> {
+    read_secret(env, name).await.ok().flatten()
 }
 
 /// Display name for this deployment.
