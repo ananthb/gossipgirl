@@ -1,6 +1,8 @@
 name = "gossipgirl"
 main = "build/index.js"
 compatibility_date = "2024-01-01"
+# Secrets Store uses RPC get(), which conflicts with the legacy HTTP helper.
+compatibility_flags = ["rpc", "fetcher_no_get_put_delete"]
 keep_vars = true
 
 [build]
