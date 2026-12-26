@@ -330,7 +330,13 @@ pub async fn handle_callback(req: Request, env: Env) -> Result<Response> {
     let token_req = Request::new_with_init(&discovery.token_endpoint, &init)?;
     let mut token_resp = Fetch::Request(token_req).send().await?;
     if token_resp.status_code() >= 400 {
-        console_log!("OIDC token exchange failed: {}", token_resp.status_code());
+        let err_body = token_resp.text().await.unwrap_or_default();
+        let snippet: String = err_body.chars().take(200).collect();
+        console_log!(
+            "OIDC token exchange failed: {} {}",
+            token_resp.status_code(),
+            snippet
+        );
         return json_error(
             "token_exchange_failed",
             "Failed to exchange OIDC code.",

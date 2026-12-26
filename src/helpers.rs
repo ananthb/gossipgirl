@@ -82,26 +82,27 @@ pub fn env_opt(env: &Env, name: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Read a secret or env var as a trimmed non-empty string.
-pub fn secret_opt(env: &Env, name: &str) -> Option<String> {
-    env.secret(name)
-        .ok()
-        .map(|v| v.to_string().trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| env_opt(env, name))
-}
-
 /// Read a secret, env var, or Cloudflare Secrets Store binding (`[[secrets_store_secrets]]`)
 /// as a trimmed non-empty string.
 pub async fn secret_async(env: &Env, name: &str) -> Option<String> {
     use wasm_bindgen::JsCast;
 
-    if let Some(val) = secret_opt(env, name) {
-        return Some(val);
-    }
     let binding =
         js_sys::Reflect::get(env.as_ref(), &wasm_bindgen::JsValue::from_str(name)).ok()?;
-    if binding.is_undefined() || binding.is_null() || !binding.is_object() {
+    if binding.is_undefined() || binding.is_null() {
+        return None;
+    }
+    // Plain Worker secret or [vars] string.
+    if let Some(s) = binding.as_string() {
+        let trimmed = s.trim();
+        return if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+    }
+    // Cloudflare Secrets Store binding: object exposing async `get(): Promise<string>`.
+    if !binding.is_object() {
         return None;
     }
     let get_val = js_sys::Reflect::get(&binding, &wasm_bindgen::JsValue::from_str("get")).ok()?;
