@@ -35,6 +35,30 @@ struct TokenResponse {
     id_token: String,
 }
 
+// Provider descriptions may include sensitive request data. Only report known errors.
+fn token_error(body: &str, has_secret: bool) -> (&'static str, &'static str) {
+    let error = serde_json::from_str::<serde_json::Value>(body).ok();
+    match error.as_ref().and_then(|v| v["error"].as_str()) {
+        Some("invalid_client") if !has_secret => (
+            "oidc_client_secret_missing",
+            "The identity provider requires a client secret. Check the OIDC secret binding.",
+        ),
+        Some("invalid_client") | Some("unauthorized_client") => (
+            "oidc_client_rejected",
+            "The identity provider rejected this application's credentials or permissions.",
+        ),
+        Some("invalid_grant") => (
+            "oidc_grant_rejected",
+            "The sign-in code was rejected. Start a new sign-in from the login page.",
+        ),
+        Some("invalid_request") => (
+            "oidc_request_rejected",
+            "The identity provider rejected the token request. Check the callback configuration.",
+        ),
+        _ => ("token_exchange_failed", "Failed to exchange OIDC code."),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct IdTokenClaims {
     iss: String,
@@ -315,9 +339,9 @@ pub async fn handle_callback(req: Request, env: Env) -> Result<Response> {
         urlencoding::encode(&client_id),
         urlencoding::encode(&pkce_verifier),
     );
-    if let Some(secret) = client_secret {
+    if let Some(secret) = &client_secret {
         form_body.push_str("&client_secret=");
-        form_body.push_str(&urlencoding::encode(&secret));
+        form_body.push_str(&urlencoding::encode(secret));
     }
 
     let headers = Headers::new();
@@ -331,17 +355,13 @@ pub async fn handle_callback(req: Request, env: Env) -> Result<Response> {
     let mut token_resp = Fetch::Request(token_req).send().await?;
     if token_resp.status_code() >= 400 {
         let err_body = token_resp.text().await.unwrap_or_default();
-        let snippet: String = err_body.chars().take(200).collect();
+        let (error, message) = token_error(&err_body, client_secret.is_some());
         console_log!(
             "OIDC token exchange failed: {} {}",
             token_resp.status_code(),
-            snippet
+            error
         );
-        return json_error(
-            "token_exchange_failed",
-            "Failed to exchange OIDC code.",
-            502,
-        );
+        return json_error(error, message, 502);
     }
     let token_data: TokenResponse = token_resp.json().await?;
 
@@ -736,6 +756,19 @@ pub async fn handle_dev_login(mut req: Request, env: Env) -> Result<Response> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_errors_distinguish_missing_credentials_and_rejected_grants() {
+        let client = r#"{"error":"invalid_client","error_description":"sensitive"}"#;
+        assert_eq!(token_error(client, false).0, "oidc_client_secret_missing");
+        assert_eq!(token_error(client, true).0, "oidc_client_rejected");
+        assert_eq!(
+            token_error(r#"{"error":"invalid_grant"}"#, true).0,
+            "oidc_grant_rejected"
+        );
+        assert_eq!(token_error("sensitive", true).0, "token_exchange_failed");
+        assert!(!token_error(client, true).1.contains("sensitive"));
+    }
 
     #[test]
     fn pkce_challenge_matches_rfc7636_vector() {
