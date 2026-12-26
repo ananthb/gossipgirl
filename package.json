@@ -8,7 +8,8 @@
     "build:frontend:dev": "./scripts/build-frontend.sh dev",
     "build:worker": "./scripts/build-worker.sh",
     "dev": "wrangler dev",
-    "deploy": "./scripts/build-worker.sh && wrangler deploy"
+    "migrate": "wrangler d1 migrations apply gossipgirl --remote",
+    "deploy": "wrangler d1 migrations apply gossipgirl --remote && wrangler deploy"
   },
   "dependencies": {
     "elm": "0.19.2-0"
