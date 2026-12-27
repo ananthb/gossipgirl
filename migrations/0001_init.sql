@@ -12,31 +12,22 @@ CREATE TABLE tenants (
     updated_at TEXT NOT NULL
 );
 
--- 2. Authenticated team users & tenant memberships
+-- 2. Authenticated team users & sessions (each user belongs to one workspace)
 CREATE TABLE users (
     id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     oidc_sub TEXT UNIQUE,
     email TEXT NOT NULL UNIQUE COLLATE NOCASE,
     name TEXT,
-    is_superadmin INTEGER NOT NULL DEFAULT 0 CHECK (is_superadmin IN (0, 1)),
+    role TEXT NOT NULL DEFAULT 'editor' CHECK (role IN ('owner', 'admin', 'editor', 'viewer')),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
-
-CREATE TABLE tenant_members (
-    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    role TEXT NOT NULL DEFAULT 'editor' CHECK (role IN ('owner', 'admin', 'editor', 'viewer')),
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (tenant_id, user_id)
-);
-CREATE INDEX idx_tenant_members_user ON tenant_members(user_id);
+CREATE INDEX idx_users_tenant ON users(tenant_id);
 
 CREATE TABLE sessions (
     token_hash TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    active_tenant_id TEXT REFERENCES tenants(id) ON DELETE SET NULL,
     expires_at INTEGER NOT NULL,
     created_at TEXT NOT NULL
 );

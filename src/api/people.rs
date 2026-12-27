@@ -435,11 +435,10 @@ pub async fn list_users(db: &D1Database, principal: &Principal) -> Result<Respon
     }
     let rows = db
         .prepare(
-            "SELECT u.id, u.email, u.name, tm.role, u.created_at, u.updated_at
-             FROM users u
-             JOIN tenant_members tm ON tm.user_id = u.id
-             WHERE tm.tenant_id = ?
-             ORDER BY u.email ASC",
+            "SELECT id, email, name, role, created_at, updated_at
+             FROM users
+             WHERE tenant_id = ?
+             ORDER BY email ASC",
         )
         .bind(&[principal.tenant_id.as_str().into()])?
         .all()
@@ -474,8 +473,8 @@ pub async fn update_user_permissions(
         return e.into_response();
     }
     let exists = db
-        .prepare("SELECT id FROM users WHERE id = ?")
-        .bind(&[user_id.into()])?
+        .prepare("SELECT id FROM users WHERE id = ? AND tenant_id = ?")
+        .bind(&[user_id.into(), principal.tenant_id.as_str().into()])?
         .first::<serde_json::Value>(None)
         .await?
         .is_some();
@@ -502,22 +501,16 @@ pub async fn update_user_permissions(
                 .subscriber_manage_ids
         }
     };
-    let now = now_iso();
     let mut statements = Vec::new();
     if let Some(role) = body.role {
         statements.push(
-            db.prepare(
-                "INSERT INTO tenant_members (tenant_id, user_id, role, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?)
-                 ON CONFLICT(tenant_id, user_id) DO UPDATE SET role = excluded.role, updated_at = excluded.updated_at",
-            )
-            .bind(&[
-                principal.tenant_id.as_str().into(),
-                user_id.into(),
-                role.as_db().into(),
-                now.as_str().into(),
-                now.as_str().into(),
-            ])?,
+            db.prepare("UPDATE users SET role = ?, updated_at = ? WHERE id = ? AND tenant_id = ?")
+                .bind(&[
+                    role.as_db().into(),
+                    now_iso().into(),
+                    user_id.into(),
+                    principal.tenant_id.as_str().into(),
+                ])?,
         );
     }
     statements.push(

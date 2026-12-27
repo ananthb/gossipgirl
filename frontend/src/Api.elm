@@ -25,7 +25,6 @@ module Api exposing
     , logout
     , publishIssue
     , setOutputAccounts
-    , switchTenant
     , testInput
     , testSendIssue
     , updateIssue
@@ -166,16 +165,6 @@ logout toMsg =
         { method = "POST"
         , url = "/auth/logout"
         , body = Http.emptyBody
-        , toMsg = toMsg
-        }
-
-
-switchTenant : String -> (Result Http.Error () -> msg) -> Cmd msg
-switchTenant tenantId toMsg =
-    mutateWhatever
-        { method = "POST"
-        , url = "/api/tenants/switch"
-        , body = Http.jsonBody (E.object [ ( "tenantId", E.string tenantId ) ])
         , toMsg = toMsg
         }
 

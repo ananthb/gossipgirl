@@ -10,15 +10,13 @@
 use worker::*;
 
 use crate::helpers::json_error;
-use crate::types::{Tenant, User, UserPermissions, UserRole};
+use crate::types::{User, UserPermissions};
 
-/// Authenticated team user together with active tenant and resolved per-resource permissions.
+/// Authenticated team user together with workspace ID and resolved per-resource permissions.
 #[derive(Clone, Debug)]
 pub struct Principal {
     pub user: User,
     pub tenant_id: String,
-    pub tenant_role: UserRole,
-    pub tenants: Vec<Tenant>,
     pub permissions: UserPermissions,
 }
 
@@ -56,7 +54,7 @@ impl RbacError {
 
 impl Principal {
     pub fn is_admin(&self) -> bool {
-        self.user.is_superadmin || self.tenant_role.is_admin()
+        self.user.role.is_admin()
     }
 
     pub fn can_read_input(&self, input_id: &str) -> bool {
@@ -136,12 +134,10 @@ impl Principal {
 /// Convenience helper constructing a principal for tests or role checks.
 #[cfg(test)]
 pub fn build_principal(user: User, permissions: UserPermissions) -> Principal {
-    let role = user.role;
+    let tenant_id = user.tenant_id.clone();
     Principal {
         user,
-        tenant_id: "tenant-1".to_string(),
-        tenant_role: role,
-        tenants: Vec::new(),
+        tenant_id,
         permissions,
     }
 }
@@ -154,10 +150,10 @@ mod tests {
     fn sample_user(role: UserRole) -> User {
         User {
             id: "u1".to_string(),
+            tenant_id: "tenant-1".to_string(),
             oidc_sub: None,
             email: "editor@example.com".to_string(),
             name: Some("Editor".to_string()),
-            is_superadmin: false,
             role,
             created_at: "2026-01-01T00:00:00Z".to_string(),
             updated_at: "2026-01-01T00:00:00Z".to_string(),
