@@ -36,27 +36,15 @@ impl UserRole {
     }
 }
 
-/// Organization / workspace tenant.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Tenant {
-    pub id: String,
-    pub name: String,
-    pub slug: String,
-    pub plan: String,
-    pub credits: i64,
-    pub role: UserRole,
-}
-
-/// Team user account.
+/// Team user account belonging to one workspace (`tenant_id`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct User {
     pub id: String,
+    pub tenant_id: String,
     pub oidc_sub: Option<String>,
     pub email: String,
     pub name: Option<String>,
-    pub is_superadmin: bool,
     pub role: UserRole,
     pub created_at: String,
     pub updated_at: String,

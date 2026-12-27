@@ -8,7 +8,6 @@ pub mod issues;
 pub mod media;
 pub mod outputs;
 pub mod people;
-pub mod tenants;
 
 use worker::*;
 
@@ -40,21 +39,6 @@ pub async fn handle(req: Request, env: Env, path: &str) -> Result<Response> {
     let Some(principal) = resolve_principal(&req, &db).await else {
         return json_error("unauthenticated", "Authentication required.", 401);
     };
-
-    if path == "/api/tenants" {
-        return match method {
-            Method::Get => tenants::list(&principal).await,
-            Method::Post => tenants::create(req, &db, &principal).await,
-            _ => json_error("method_not_allowed", "Method not allowed.", 405),
-        };
-    }
-    if path == "/api/tenants/switch" {
-        return if method == Method::Post {
-            tenants::switch(req, &db, &principal).await
-        } else {
-            json_error("method_not_allowed", "Method not allowed.", 405)
-        };
-    }
 
     if path == "/api/inputs" {
         return match method {
@@ -260,8 +244,6 @@ async fn handle_bootstrap(req: &Request, env: &Env) -> Result<Response> {
                 "devMode": dev,
                 "whatsappEnabled": cfg!(feature = "whatsapp"),
                 "loginUrl": "/auth/login",
-                "tenantId": serde_json::Value::Null,
-                "tenants": [],
                 "user": serde_json::Value::Null,
                 "permissions": {
                     "inputReadIds": [],
@@ -316,14 +298,11 @@ async fn handle_bootstrap(req: &Request, env: &Env) -> Result<Response> {
             "devMode": dev,
             "whatsappEnabled": cfg!(feature = "whatsapp"),
             "loginUrl": "/auth/login",
-            "tenantId": p.tenant_id,
-            "tenants": p.tenants,
             "user": {
                 "id": p.user.id,
                 "email": p.user.email,
                 "name": p.user.name,
-                "role": p.tenant_role,
-                "isSuperadmin": p.user.is_superadmin,
+                "role": p.user.role,
             },
             "permissions": p.permissions,
             "stats": counts,

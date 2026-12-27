@@ -433,9 +433,9 @@ pub async fn handle_callback(req: Request, env: Env) -> Result<Response> {
     let name = claims.name.or(claims.preferred_username);
     let groups = claims.groups.unwrap_or_default();
 
-    let user_id =
+    let (user_id, tenant_id) =
         upsert_oidc_user(&env, &db, &claims.sub, &email, name.as_deref(), &groups).await?;
-    apply_group_grants(&env, &db, &user_id, &groups).await?;
+    apply_group_grants(&env, &db, &tenant_id, &user_id, &groups).await?;
     let cookie = create_session(&req, &db, &user_id).await?;
 
     let resp_headers = Headers::new();
@@ -454,13 +454,13 @@ async fn upsert_oidc_user(
     email: &str,
     name: Option<&str>,
     groups: &[String],
-) -> Result<String> {
+) -> Result<(String, String)> {
     let now = now_iso();
-    let is_superadmin = email_is_admin(env, email)
+    let is_admin = email_is_admin(env, email)
         || env_opt(env, "OIDC_ADMIN_GROUPS").is_some_and(|raw| groups_are_admin(groups, &raw));
     let existing = db
         .prepare(
-            "SELECT id, is_superadmin FROM users WHERE oidc_sub = ? OR email = ? COLLATE NOCASE LIMIT 1",
+            "SELECT id, tenant_id, role FROM users WHERE oidc_sub = ? OR email = ? COLLATE NOCASE LIMIT 1",
         )
         .bind(&[sub.into(), email.into()])?
         .first::<serde_json::Value>(None)
@@ -468,50 +468,70 @@ async fn upsert_oidc_user(
 
     if let Some(row) = existing {
         let id = row_str(&row, "id");
-        let keep_super = is_superadmin || crate::db::row_bool(&row, "is_superadmin");
+        let tenant_id = row_str(&row, "tenant_id");
+        let current_role = UserRole::from_db(&row_str(&row, "role"));
+        let next_role = if is_admin && !current_role.is_admin() {
+            UserRole::Admin
+        } else {
+            current_role
+        };
         db.prepare(
-            "UPDATE users SET oidc_sub = ?, email = ?, name = COALESCE(?, name), is_superadmin = ?, updated_at = ? WHERE id = ?",
+            "UPDATE users SET oidc_sub = ?, email = ?, name = COALESCE(?, name), role = ?, updated_at = ? WHERE id = ?",
         )
         .bind(&[
             sub.into(),
             email.into(),
             js_opt_str(name),
-            js_bool(keep_super),
+            next_role.as_db().into(),
             now.into(),
             id.clone().into(),
         ])?
         .run()
         .await?;
-        return Ok(id);
+        return Ok((id, tenant_id));
     }
 
-    let total_users = count_query(db, "SELECT COUNT(*) AS cnt FROM users", &[]).await?;
-    let superadmin = is_superadmin
+    let tenant_id =
+        crate::auth::session::ensure_default_tenant(db, &crate::helpers::app_name(env)).await?;
+    let total_users = count_query(
+        db,
+        "SELECT COUNT(*) AS cnt FROM users WHERE tenant_id = ?",
+        &[tenant_id.as_str().into()],
+    )
+    .await?;
+    let role = if is_admin
         || (env_opt(env, "OIDC_ADMIN_EMAILS").is_none()
             && env_opt(env, "OIDC_ADMIN_GROUPS").is_none()
-            && total_users == 0);
+            && total_users == 0)
+    {
+        UserRole::Admin
+    } else {
+        UserRole::Editor
+    };
     let id = generate_id();
     db.prepare(
-        "INSERT INTO users (id, oidc_sub, email, name, is_superadmin, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO users (id, tenant_id, oidc_sub, email, name, role, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&[
         id.clone().into(),
+        tenant_id.as_str().into(),
         sub.into(),
         email.into(),
         js_opt_str(name),
-        js_bool(superadmin),
+        role.as_db().into(),
         now.clone().into(),
         now.into(),
     ])?
     .run()
     .await?;
-    Ok(id)
+    Ok((id, tenant_id))
 }
 
 async fn apply_group_grants(
     env: &Env,
     db: &D1Database,
+    tenant_id: &str,
     user_id: &str,
     claims_groups: &[String],
 ) -> Result<()> {
@@ -520,7 +540,8 @@ async fn apply_group_grants(
     };
 
     let input_rows = db
-        .prepare("SELECT id, name FROM inputs")
+        .prepare("SELECT id, name FROM inputs WHERE tenant_id = ?")
+        .bind(&[tenant_id.into()])?
         .all()
         .await?
         .results::<serde_json::Value>()?;
@@ -531,7 +552,8 @@ async fn apply_group_grants(
         .collect();
 
     let output_rows = db
-        .prepare("SELECT id, tenant_id, slug, name FROM outputs")
+        .prepare("SELECT id, slug, name FROM outputs WHERE tenant_id = ?")
+        .bind(&[tenant_id.into()])?
         .all()
         .await?
         .results::<serde_json::Value>()?;
@@ -539,10 +561,6 @@ async fn apply_group_grants(
         .iter()
         .map(|r| (row_str(r, "id"), row_str(r, "slug"), row_str(r, "name")))
         .filter(|(id, _, _)| !id.is_empty())
-        .collect();
-    let output_tenant_map: HashMap<String, String> = output_rows
-        .iter()
-        .map(|r| (row_str(r, "id"), row_str(r, "tenant_id")))
         .collect();
 
     let perms = resolve_group_grants(&grants_json, claims_groups, &all_inputs, &all_outputs)?;
@@ -567,22 +585,7 @@ async fn apply_group_grants(
             output_ids.push(oid.clone());
         }
     }
-    let now = now_iso();
     for oid in &output_ids {
-        if let Some(tid) = output_tenant_map.get(oid) {
-            db.prepare(
-                "INSERT OR IGNORE INTO tenant_members (tenant_id, user_id, role, created_at, updated_at)
-                 VALUES (?, ?, 'editor', ?, ?)",
-            )
-            .bind(&[
-                tid.as_str().into(),
-                user_id.into(),
-                now.as_str().into(),
-                now.as_str().into(),
-            ])?
-            .run()
-            .await?;
-        }
         let can_draft = perms.output_draft_ids.iter().any(|x| x == oid);
         let can_publish = perms.output_publish_ids.iter().any(|x| x == oid);
         let can_manage = perms.subscriber_manage_ids.iter().any(|x| x == oid);
@@ -768,11 +771,11 @@ pub async fn handle_dev_login(mut req: Request, env: Env) -> Result<Response> {
         Some(row) => {
             let id = row_str(&row, "id");
             db.prepare(
-                "UPDATE users SET name = COALESCE(?, name), is_superadmin = ?, updated_at = ? WHERE id = ?",
+                "UPDATE users SET name = COALESCE(?, name), role = ?, updated_at = ? WHERE id = ?",
             )
             .bind(&[
                 js_opt_str(name.as_deref()),
-                js_bool(role.is_admin()),
+                role.as_db().into(),
                 now.into(),
                 id.clone().into(),
             ])?
@@ -781,16 +784,19 @@ pub async fn handle_dev_login(mut req: Request, env: Env) -> Result<Response> {
             id
         }
         None => {
+            let tenant_id =
+                crate::auth::session::ensure_default_tenant(&db, "Dev Workspace").await?;
             let id = generate_id();
             db.prepare(
-                "INSERT INTO users (id, oidc_sub, email, name, is_superadmin, created_at, updated_at) \
-                 VALUES (?, NULL, ?, ?, ?, ?, ?)",
+                "INSERT INTO users (id, tenant_id, oidc_sub, email, name, role, created_at, updated_at) \
+                 VALUES (?, ?, NULL, ?, ?, ?, ?, ?)",
             )
             .bind(&[
                 id.clone().into(),
+                tenant_id.into(),
                 email.clone().into(),
                 js_opt_str(name.as_deref()),
-                js_bool(role.is_admin()),
+                role.as_db().into(),
                 now.clone().into(),
                 now.into(),
             ])?
