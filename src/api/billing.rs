@@ -30,7 +30,7 @@ pub fn compute_order_amount(
     credits: i64,
     currency: &str,
 ) -> std::result::Result<i64, &'static str> {
-    if credits < MIN_CREDITS || credits > MAX_CREDITS || credits % CREDITS_PER_PACK != 0 {
+    if !(MIN_CREDITS..=MAX_CREDITS).contains(&credits) || credits % CREDITS_PER_PACK != 0 {
         return Err("Credits must be a multiple of 1,000 between 1,000 and 1,000,000.");
     }
     let packs = credits / CREDITS_PER_PACK;
