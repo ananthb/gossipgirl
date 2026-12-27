@@ -8,7 +8,9 @@ use crate::db::{
     js_opt_str, lists_exist, output_ids, row_i64, row_opt_str, row_str, target_statements,
     Destinations,
 };
-use crate::email::render::{markdown_to_html, wrap_html, wrap_text, EmailFooter};
+use crate::email::render::{
+    markdown_to_html, wrap_html_branded, wrap_text, EmailBranding, EmailFooter,
+};
 use crate::email::{format_from, CloudflareEmailTransport, EmailTransport, OutboundEmail};
 use crate::helpers::{
     app_name, env_opt, generate_id, json_error, json_response, normalize_email, now_iso,
@@ -334,11 +336,13 @@ pub async fn test_send(
 
     let output_id = row_str(&issue, "output_id");
     let output = db
-        .prepare("SELECT name, from_name, from_email, reply_to FROM outputs WHERE id = ?")
+        .prepare(
+            "SELECT name, from_name, from_email, reply_to, branding_json FROM outputs WHERE id = ?",
+        )
         .bind(&[output_id.into()])?
         .first::<serde_json::Value>(None)
         .await?
-        .ok_or_else(|| Error::from("Mailing list not found"))?;
+        .ok_or_else(|| Error::from("Subscriber list not found"))?;
 
     let subject = format!("[TEST] {}", row_str(&issue, "subject"));
     let body_md = row_str(&issue, "body_markdown");
@@ -346,6 +350,7 @@ pub async fn test_send(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| markdown_to_html(&body_md));
     let list_name = row_str(&output, "name");
+    let from_name = row_str(&output, "from_name");
     let preview_url = format!(
         "{}/subscription/manage/preview",
         public_base_url(env, Some(&req))
@@ -355,21 +360,26 @@ pub async fn test_send(
         unsubscribe_url: Some(&preview_url),
         manage_url: Some(&preview_url),
     };
-    let brand = app_name(env);
+    let fallback_brand = if from_name.trim().is_empty() {
+        app_name(env)
+    } else {
+        from_name.clone()
+    };
     let logo = env_opt(env, "LOGO_URL");
+    let branding = EmailBranding::from_json(
+        row_opt_str(&output, "branding_json").as_deref(),
+        &fallback_brand,
+        logo.as_deref(),
+    );
 
     let outbound = OutboundEmail {
-        from: format_from(
-            &row_str(&output, "from_name"),
-            &row_str(&output, "from_email"),
-        )?,
+        from: format_from(&from_name, &row_str(&output, "from_email"))?,
         to: to.clone(),
         subject,
         text: Some(wrap_text(&body_md, &footer)),
-        html: Some(wrap_html(
+        html: Some(wrap_html_branded(
             &row_str(&issue, "subject"),
-            &brand,
-            logo.as_deref(),
+            &branding,
             &inner_html,
             &footer,
         )),

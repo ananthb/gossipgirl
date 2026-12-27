@@ -127,12 +127,13 @@ pub fn groups_are_admin(claims_groups: &[String], admin_groups_csv: &str) -> boo
 }
 
 /// Compute the union of input/output permissions granted by `OIDC_GROUP_GRANTS`
-/// for a user's OIDC `groups` claim against the current `(id, name)` lists.
+/// for a user's OIDC `groups` claim against the current inputs `(id, name)` and
+/// outputs `(id, slug, name)`. Output patterns match `"*"`, `id`, `slug`, or `name`.
 pub fn resolve_group_grants(
     grants_json: &str,
     claims_groups: &[String],
     all_inputs: &[(String, String)],
-    all_outputs: &[(String, String)],
+    all_outputs: &[(String, String, String)],
 ) -> Result<UserPermissions> {
     let trimmed = grants_json.trim();
     if trimmed.is_empty() {
@@ -162,32 +163,35 @@ pub fn resolve_group_grants(
         if matched_specs.iter().any(|spec| {
             spec.read_inputs
                 .iter()
-                .any(|p| p.trim() == "*" || p == name)
+                .any(|p| p.trim() == "*" || p == id || p == name)
         }) {
             perms.input_read_ids.push(id.clone());
         }
     }
 
-    for (id, name) in all_outputs {
-        if matched_specs.iter().any(|spec| {
-            spec.draft_outputs
-                .iter()
-                .any(|p| p.trim() == "*" || p == name)
-        }) {
+    let matches_output = |patterns: &[String], id: &str, slug: &str, name: &str| -> bool {
+        patterns
+            .iter()
+            .any(|p| p.trim() == "*" || p == id || p == slug || p == name)
+    };
+
+    for (id, slug, name) in all_outputs {
+        if matched_specs
+            .iter()
+            .any(|spec| matches_output(&spec.draft_outputs, id, slug, name))
+        {
             perms.output_draft_ids.push(id.clone());
         }
-        if matched_specs.iter().any(|spec| {
-            spec.publish_outputs
-                .iter()
-                .any(|p| p.trim() == "*" || p == name)
-        }) {
+        if matched_specs
+            .iter()
+            .any(|spec| matches_output(&spec.publish_outputs, id, slug, name))
+        {
             perms.output_publish_ids.push(id.clone());
         }
-        if matched_specs.iter().any(|spec| {
-            spec.subscriber_manage_outputs
-                .iter()
-                .any(|p| p.trim() == "*" || p == name)
-        }) {
+        if matched_specs
+            .iter()
+            .any(|spec| matches_output(&spec.subscriber_manage_outputs, id, slug, name))
+        {
             perms.subscriber_manage_ids.push(id.clone());
         }
     }
@@ -537,14 +541,14 @@ async fn apply_group_grants(
         .collect();
 
     let output_rows = db
-        .prepare("SELECT id, name FROM outputs")
+        .prepare("SELECT id, slug, name FROM outputs")
         .all()
         .await?
         .results::<serde_json::Value>()?;
-    let all_outputs: Vec<(String, String)> = output_rows
+    let all_outputs: Vec<(String, String, String)> = output_rows
         .iter()
-        .map(|r| (row_str(r, "id"), row_str(r, "name")))
-        .filter(|(id, _)| !id.is_empty())
+        .map(|r| (row_str(r, "id"), row_str(r, "slug"), row_str(r, "name")))
+        .filter(|(id, _, _)| !id.is_empty())
         .collect();
 
     let perms = resolve_group_grants(&grants_json, claims_groups, &all_inputs, &all_outputs)?;
@@ -853,25 +857,35 @@ mod tests {
             ("in-2".to_string(), "Events".to_string()),
         ];
         let outputs = vec![
-            ("out-1".to_string(), "Weekly".to_string()),
-            ("out-2".to_string(), "Announcements".to_string()),
+            (
+                "out-1".to_string(),
+                "lila-events".to_string(),
+                "Events".to_string(),
+            ),
+            (
+                "out-2".to_string(),
+                "shakthi-events".to_string(),
+                "Events".to_string(),
+            ),
         ];
         let grants_json = r#"{
             "writers": {
                 "readInputs": ["Blog"],
-                "draftOutputs": ["Weekly"]
+                "draftOutputs": ["lila-events"],
+                "subscriberManageOutputs": ["out-1"]
             },
             "publishers": {
                 "readInputs": ["*"],
-                "publishOutputs": ["Announcements"]
+                "publishOutputs": ["shakthi-events"]
             }
         }"#;
 
-        // Single group with exact names
+        // Single group matching by slug/id even when display names collide
         let p_writer =
             resolve_group_grants(grants_json, &["writers".to_string()], &inputs, &outputs).unwrap();
         assert_eq!(p_writer.input_read_ids, vec!["in-1"]);
         assert_eq!(p_writer.output_draft_ids, vec!["out-1"]);
+        assert_eq!(p_writer.subscriber_manage_ids, vec!["out-1"]);
         assert!(p_writer.output_publish_ids.is_empty());
 
         // Single group with wildcard

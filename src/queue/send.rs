@@ -7,7 +7,9 @@ use worker::*;
 use crate::crypto::decrypt_secret;
 use crate::crypto::{sign_token, signing_secret, TokenPurpose};
 use crate::db::{js_i64, row_opt_str, row_str};
-use crate::email::render::{markdown_to_html, wrap_html, wrap_text, EmailFooter};
+use crate::email::render::{
+    markdown_to_html, wrap_html_branded, wrap_text, EmailBranding, EmailFooter,
+};
 use crate::email::{format_from, CloudflareEmailTransport, EmailTransport, OutboundEmail};
 use crate::helpers::{app_name, env_opt, now_epoch_secs, now_iso, public_base_url};
 use crate::types::SendDeliveryJob;
@@ -237,7 +239,7 @@ async fn process_primary_job(env: &Env, db: &D1Database, job: &SendDeliveryJob) 
                     v.subject AS var_subject, v.body_markdown AS var_md, v.body_html AS var_html,
                     v.body_text AS var_text, v.template_name, v.template_lang,
                     v.template_params_json, v.button_url_param,
-                    o.name AS list_name, o.from_name, o.from_email, o.reply_to,
+                    o.name AS list_name, o.from_name, o.from_email, o.reply_to, o.branding_json,
                     a.external_id AS acct_external_id, a.display_address AS acct_display,
                     a.config_json AS acct_config, a.secret_encrypted AS acct_secret,
                     a.delivery_mode AS acct_mode, a.enabled AS acct_enabled,
@@ -417,9 +419,18 @@ async fn dispatch_email(
         unsubscribe_url: Some(&unsub_url),
         manage_url: Some(&manage_url),
     };
-    let brand = app_name(env);
+    let fallback_brand = if from_name.trim().is_empty() {
+        app_name(env)
+    } else {
+        from_name.clone()
+    };
     let logo = env_opt(env, "LOGO_URL");
-    let html = wrap_html(&subject, &brand, logo.as_deref(), &inner_html, &footer);
+    let branding = EmailBranding::from_json(
+        row_opt_str(delivery, "branding_json").as_deref(),
+        &fallback_brand,
+        logo.as_deref(),
+    );
+    let html = wrap_html_branded(&subject, &branding, &inner_html, &footer);
     let text = wrap_text(&body_md, &footer);
 
     let to_addr = row_opt_str(delivery, "address")
