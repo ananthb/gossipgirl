@@ -1,92 +1,169 @@
-//! `SEND_QUEUE` fan-out consumer and `gossipgirl-send-dlq` terminal failure handler.
+//! `SEND_QUEUE` multi-channel fan-out consumer (`email`, `whatsapp`, `whatsapp_channel`)
+//! and `gossipgirl-send-dlq` terminal failure handler.
 
 use worker::*;
 
+#[cfg(feature = "whatsapp")]
+use crate::crypto::decrypt_secret;
 use crate::crypto::{sign_token, signing_secret, TokenPurpose};
-use crate::db::{js_i64, row_i64, row_opt_str, row_str};
+use crate::db::{js_i64, row_opt_str, row_str};
 use crate::email::render::{markdown_to_html, wrap_html, wrap_text, EmailFooter};
 use crate::email::{format_from, CloudflareEmailTransport, EmailTransport, OutboundEmail};
-use crate::helpers::{app_name, env_opt, generate_id, now_epoch_secs, now_iso, public_base_url};
+use crate::helpers::{app_name, env_opt, now_epoch_secs, now_iso, public_base_url};
 use crate::types::SendDeliveryJob;
+#[cfg(feature = "whatsapp")]
+use crate::whatsapp::{
+    resolve_whatsapp_token, send_whatsapp_channel_broadcast, send_whatsapp_template,
+    send_whatsapp_text,
+};
 
 pub const PRIMARY_QUEUE_NAME: &str = "gossipgirl-send";
 pub const DLQ_QUEUE_NAME: &str = "gossipgirl-send-dlq";
+const DELIVERY_LEASE_SECS: u32 = 60;
 const UNSUB_TTL_SECS: i64 = 365 * 24 * 60 * 60;
 
-/// Fan out an issue to all confirmed, enabled subscribers of `output_id`.
-/// Creates `deliveries` rows and enqueues jobs onto `SEND_QUEUE`.
-/// Returns the total recipient count queued.
+// Direct multi-channel deliveries (email + 1:1 WhatsApp Cloud API) keyed by endpoint_id.
+const PREPARE_DIRECT_DELIVERIES: &str = "
+    INSERT INTO deliveries (
+        id, issue_id, output_id, account_id, channel, subscriber_id, endpoint_id,
+        email, address, status, created_at, updated_at
+    )
+    SELECT
+        lower(hex(randomblob(16))),
+        i.id,
+        COALESCE(MAX(CASE WHEN es.output_id = i.output_id THEN es.output_id END), MIN(es.output_id)),
+        COALESCE(MAX(CASE WHEN es.output_id = i.output_id THEN oa.account_id END), MIN(oa.account_id)),
+        ep.channel,
+        ep.subscriber_id,
+        ep.id,
+        CASE WHEN ep.channel = 'email' THEN ep.address ELSE '' END,
+        ep.address,
+        'queued',
+        ?3,
+        ?3
+    FROM issues i
+    JOIN issue_outputs target ON target.issue_id = i.id
+    JOIN output_accounts oa ON oa.output_id = target.output_id
+    JOIN accounts a ON a.id = oa.account_id AND a.enabled = 1 AND a.delivery_mode = 'direct'
+    JOIN endpoint_subscriptions es ON es.output_id = target.output_id AND es.status = 'confirmed'
+    JOIN subscriber_endpoints ep ON ep.id = es.endpoint_id AND ep.channel = a.channel AND ep.status = 'active'
+    JOIN subscribers s ON s.id = ep.subscriber_id AND s.status = 'enabled'
+    WHERE i.id = ?1 AND i.updated_at = ?2 AND i.status IN ('draft', 'scheduled', 'failed')
+    GROUP BY ep.id
+    ON CONFLICT(issue_id, endpoint_id) WHERE endpoint_id IS NOT NULL DO UPDATE SET
+        output_id = excluded.output_id,
+        account_id = excluded.account_id,
+        address = excluded.address,
+        email = excluded.email,
+        status = 'queued',
+        last_error = NULL,
+        lease_until = NULL,
+        updated_at = excluded.updated_at
+    WHERE deliveries.status = 'failed'
+    RETURNING id, output_id, account_id, channel, subscriber_id, endpoint_id, email, address";
+
+// Broadcast deliveries (e.g. WhatsApp Channels) keyed by (issue_id, account_id).
+const PREPARE_BROADCAST_DELIVERIES: &str = "
+    INSERT INTO deliveries (
+        id, issue_id, output_id, account_id, channel, subscriber_id, endpoint_id,
+        email, address, status, created_at, updated_at
+    )
+    SELECT
+        lower(hex(randomblob(16))),
+        i.id,
+        COALESCE(MAX(CASE WHEN oa.output_id = i.output_id THEN oa.output_id END), MIN(oa.output_id)),
+        a.id,
+        a.channel,
+        NULL,
+        NULL,
+        '',
+        COALESCE(a.external_id, a.display_address),
+        'queued',
+        ?3,
+        ?3
+    FROM issues i
+    JOIN issue_outputs target ON target.issue_id = i.id
+    JOIN output_accounts oa ON oa.output_id = target.output_id
+    JOIN accounts a ON a.id = oa.account_id AND a.enabled = 1 AND a.delivery_mode = 'broadcast'
+    WHERE i.id = ?1 AND i.updated_at = ?2 AND i.status IN ('draft', 'scheduled', 'failed')
+    GROUP BY a.id
+    ON CONFLICT(issue_id, account_id) WHERE endpoint_id IS NULL AND account_id IS NOT NULL DO UPDATE SET
+        output_id = excluded.output_id,
+        address = excluded.address,
+        status = 'queued',
+        last_error = NULL,
+        lease_until = NULL,
+        updated_at = excluded.updated_at
+    WHERE deliveries.status = 'failed'
+    RETURNING id, output_id, account_id, channel, subscriber_id, endpoint_id, email, address";
+
+/// Claim the authorized campaign revision and prepare its multi-channel recipients atomically.
 pub async fn enqueue_issue_deliveries(
     env: &Env,
     db: &D1Database,
     issue_id: &str,
-    output_id: &str,
-) -> Result<i64> {
-    let subscribers = db
-        .prepare(
-            "SELECT s.id, s.email \
-             FROM subscribers s \
-             JOIN subscriptions sub ON sub.subscriber_id = s.id \
-             WHERE sub.output_id = ? AND sub.status = 'confirmed' AND s.status = 'enabled' \
-             ORDER BY s.created_at ASC",
-        )
-        .bind(&[output_id.into()])?
-        .all()
-        .await?
-        .results::<serde_json::Value>()?;
-
-    let now = now_iso();
-    if subscribers.is_empty() {
-        db.prepare(
-            "UPDATE issues SET status = 'sent', total_count = 0, sent_count = 0, failed_count = 0, sent_at = ?, updated_at = ? WHERE id = ?",
-        )
-        .bind(&[now.clone().into(), now.into(), issue_id.into()])?
-        .run()
-        .await?;
-        return Ok(0);
-    }
-
-    let total = subscribers.len() as i64;
-    db.prepare(
-        "UPDATE issues SET status = 'sending', total_count = ?, sent_count = 0, failed_count = 0, updated_at = ? WHERE id = ?",
-    )
-    .bind(&[js_i64(total), now.clone().into(), issue_id.into()])?
-    .run()
-    .await?;
-
+    updated_at: &str,
+) -> Result<Option<i64>> {
     let queue = env.queue("SEND_QUEUE")?;
-    for row in &subscribers {
-        let sub_id = row_str(row, "id");
-        let email = row_str(row, "email");
-        let delivery_id = generate_id();
-
-        db.prepare(
-            "INSERT INTO deliveries (id, issue_id, subscriber_id, email, status, attempts, last_error, sent_at, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, 'queued', 0, NULL, NULL, ?, ?) \
-             ON CONFLICT(issue_id, subscriber_id) DO NOTHING",
-        )
-        .bind(&[
-            delivery_id.clone().into(),
-            issue_id.into(),
-            sub_id.clone().into(),
-            email.clone().into(),
-            now.clone().into(),
-            now.clone().into(),
-        ])?
-        .run()
+    let now = now_iso();
+    let params = [issue_id.into(), updated_at.into(), now.into()];
+    let results = db
+        .batch(vec![
+            db.prepare(PREPARE_DIRECT_DELIVERIES).bind(&params)?,
+            db.prepare(PREPARE_BROADCAST_DELIVERIES).bind(&params)?,
+            db.prepare(
+                "UPDATE issues SET status = 'sending', updated_at = ?3, sent_at = NULL
+                 WHERE id = ?1 AND updated_at = ?2 AND status IN ('draft', 'scheduled', 'failed')
+                 RETURNING id",
+            )
+            .bind(&params)?,
+        ])
         .await?;
-
-        let job = SendDeliveryJob {
-            delivery_id,
-            issue_id: issue_id.to_string(),
-            output_id: output_id.to_string(),
-            subscriber_id: sub_id,
-            email,
-        };
-        queue.send(&job).await?;
+    if results[2].results::<serde_json::Value>()?.is_empty() {
+        return Ok(None);
     }
 
-    Ok(total)
+    let mut rows = results[0].results::<serde_json::Value>()?;
+    rows.extend(results[1].results::<serde_json::Value>()?);
+    recalculate_issue_counts(db, issue_id).await?;
+
+    let jobs: Vec<_> = rows
+        .iter()
+        .map(|row| SendDeliveryJob {
+            delivery_id: row_str(row, "id"),
+            issue_id: issue_id.to_owned(),
+            output_id: row_str(row, "output_id"),
+            account_id: row_opt_str(row, "account_id"),
+            channel: row_opt_str(row, "channel").unwrap_or_else(|| "email".to_string()),
+            subscriber_id: row_opt_str(row, "subscriber_id").unwrap_or_default(),
+            endpoint_id: row_opt_str(row, "endpoint_id"),
+            email: row_opt_str(row, "email").unwrap_or_default(),
+            address: row_opt_str(row, "address").unwrap_or_default(),
+        })
+        .collect();
+
+    for (index, batch) in jobs.chunks(100).enumerate() {
+        if let Err(error) = queue.send_batch(batch.to_vec()).await {
+            let remaining: Vec<_> = jobs[index * 100..]
+                .iter()
+                .map(|job| &job.delivery_id)
+                .collect();
+            db.prepare(
+                "UPDATE deliveries SET status = 'failed', last_error = 'Queue submission failed', updated_at = ?
+                 WHERE issue_id = ? AND status = 'queued' AND id IN (SELECT value FROM json_each(?))",
+            )
+            .bind(&[
+                now_iso().into(),
+                issue_id.into(),
+                serde_json::to_string(&remaining)?.into(),
+            ])?
+            .run()
+            .await?;
+            recalculate_issue_counts(db, issue_id).await?;
+            return Err(error);
+        }
+    }
+    Ok(Some(jobs.len() as i64))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,18 +199,23 @@ pub async fn process_batch(batch: MessageBatch<()>, env: Env) -> Result<()> {
 
         let result = match kind {
             QueueKind::Primary => process_primary_job(&env, &db, &job).await,
-            QueueKind::DeadLetter => process_dlq_job(&db, &job).await,
+            QueueKind::DeadLetter => process_dlq_job(&db, &job).await.map(|_| true),
         };
 
         match result {
-            Ok(()) => msg.ack(),
+            Ok(true) => msg.ack(),
+            Ok(false) => msg.retry_with_options(
+                &QueueRetryOptionsBuilder::new()
+                    .with_delay_seconds(DELIVERY_LEASE_SECS)
+                    .build(),
+            ),
             Err(e) => {
                 console_log!(
-                    "queue: job delivery_id={} failed (kind={kind:?}): {e}",
-                    job.delivery_id
+                    "queue: job delivery_id={} channel={} failed (kind={kind:?}): {e}",
+                    job.delivery_id,
+                    job.channel
                 );
                 if kind == QueueKind::Primary {
-                    let _ = record_attempt_error(&db, &job.delivery_id, &e.to_string()).await;
                     msg.retry();
                 } else {
                     msg.ack();
@@ -145,65 +227,186 @@ pub async fn process_batch(batch: MessageBatch<()>, env: Env) -> Result<()> {
     Ok(())
 }
 
-async fn process_primary_job(env: &Env, db: &D1Database, job: &SendDeliveryJob) -> Result<()> {
-    // Skip if already delivered (idempotent retry protection).
-    let existing = db
-        .prepare("SELECT status FROM deliveries WHERE id = ?")
-        .bind(&[job.delivery_id.clone().into()])?
+/// Claim a delivery lease and dispatch via Email, WhatsApp Cloud API, or WhatsApp Channel.
+async fn process_primary_job(env: &Env, db: &D1Database, job: &SendDeliveryJob) -> Result<bool> {
+    let delivery = db
+        .prepare(
+            "SELECT d.status, d.channel, d.output_id, d.account_id, d.subscriber_id, d.endpoint_id,
+                    d.email, d.address,
+                    i.subject, i.body_markdown, i.body_html,
+                    v.subject AS var_subject, v.body_markdown AS var_md, v.body_html AS var_html,
+                    v.body_text AS var_text, v.template_name, v.template_lang,
+                    v.template_params_json, v.button_url_param,
+                    o.name AS list_name, o.from_name, o.from_email, o.reply_to,
+                    a.external_id AS acct_external_id, a.display_address AS acct_display,
+                    a.config_json AS acct_config, a.secret_encrypted AS acct_secret,
+                    a.delivery_mode AS acct_mode, a.enabled AS acct_enabled,
+                    ep.status AS ep_status, s.status AS sub_status, es.status AS es_status
+             FROM deliveries d
+             JOIN issues i ON i.id = d.issue_id
+             LEFT JOIN issue_variants v ON v.issue_id = d.issue_id AND v.channel = d.channel
+             LEFT JOIN outputs o ON o.id = COALESCE(d.output_id, i.output_id)
+             LEFT JOIN accounts a ON a.id = d.account_id
+             LEFT JOIN subscriber_endpoints ep ON ep.id = d.endpoint_id
+             LEFT JOIN subscribers s ON s.id = d.subscriber_id
+             LEFT JOIN endpoint_subscriptions es
+                 ON es.endpoint_id = d.endpoint_id AND es.output_id = COALESCE(d.output_id, i.output_id)
+             WHERE d.id = ? AND d.issue_id = ?",
+        )
+        .bind(&[job.delivery_id.as_str().into(), job.issue_id.as_str().into()])?
         .first::<serde_json::Value>(None)
         .await?;
-    if let Some(row) = existing {
-        if row_str(&row, "status") == "sent" {
-            return Ok(());
+    let Some(delivery) = delivery else {
+        return recalculate_issue_counts(db, &job.issue_id)
+            .await
+            .map(|_| true);
+    };
+    if row_str(&delivery, "status") != "queued" {
+        return recalculate_issue_counts(db, &job.issue_id)
+            .await
+            .map(|_| true);
+    }
+
+    let channel = row_opt_str(&delivery, "channel").unwrap_or_else(|| "email".to_string());
+    let is_broadcast = channel == "whatsapp_channel";
+
+    if !is_broadcast {
+        let still_active = row_opt_str(&delivery, "sub_status").as_deref() == Some("enabled")
+            && row_opt_str(&delivery, "ep_status").as_deref() == Some("active")
+            && row_opt_str(&delivery, "es_status").as_deref() == Some("confirmed");
+        if !still_active {
+            db.prepare(
+                "UPDATE deliveries SET status = 'failed', last_error = 'Subscription no longer active', updated_at = ?
+                 WHERE id = ? AND status = 'queued'",
+            )
+            .bind(&[now_iso().into(), job.delivery_id.as_str().into()])?
+            .run()
+            .await?;
+            return recalculate_issue_counts(db, &job.issue_id)
+                .await
+                .map(|_| true);
         }
     }
 
-    let issue = db
-        .prepare("SELECT subject, body_markdown, body_html FROM issues WHERE id = ?")
-        .bind(&[job.issue_id.clone().into()])?
+    // Acquire a 60s lease before dispatching.
+    let now = now_epoch_secs();
+    let lease = now + i64::from(DELIVERY_LEASE_SECS);
+    let claimed = db
+        .prepare(
+            "UPDATE deliveries SET lease_until = ?1, attempts = attempts + 1
+             WHERE id = ?2 AND status = 'queued' AND (lease_until IS NULL OR lease_until <= ?3)
+             RETURNING id",
+        )
+        .bind(&[js_i64(lease), job.delivery_id.as_str().into(), js_i64(now)])?
         .first::<serde_json::Value>(None)
         .await?;
-    let Some(issue) = issue else {
-        return Ok(());
+    if claimed.is_none() {
+        return Ok(false);
+    }
+
+    let dispatch_result: Result<Option<String>> = match channel.as_str() {
+        "email" => dispatch_email(env, job, &delivery).await.map(|_| None),
+        #[cfg(feature = "whatsapp")]
+        "whatsapp" => dispatch_whatsapp(env, &delivery).await,
+        #[cfg(feature = "whatsapp")]
+        "whatsapp_channel" => dispatch_whatsapp_channel(env, &delivery).await,
+        #[cfg(not(feature = "whatsapp"))]
+        "whatsapp" | "whatsapp_channel" => Err(Error::from(
+            "WhatsApp delivery is disabled in this build (enable cargo feature 'whatsapp')",
+        )),
+        other => Err(Error::from(format!("Unsupported channel: {other}"))),
     };
 
-    let output = db
-        .prepare("SELECT name, from_name, from_email, reply_to FROM outputs WHERE id = ?")
-        .bind(&[job.output_id.clone().into()])?
-        .first::<serde_json::Value>(None)
-        .await?;
-    let Some(output) = output else {
-        return Err(Error::from("Output not found for delivery job"));
-    };
+    match dispatch_result {
+        Err(error) => {
+            let truncated: String = error.to_string().chars().take(500).collect();
+            db.prepare(
+                "UPDATE deliveries SET lease_until = NULL, last_error = ?, updated_at = ?
+                 WHERE id = ? AND lease_until = ? AND status = 'queued'",
+            )
+            .bind(&[
+                truncated.into(),
+                now_iso().into(),
+                job.delivery_id.as_str().into(),
+                js_i64(lease),
+            ])?
+            .run()
+            .await?;
+            Err(error)
+        }
+        Ok(provider_msg_id) => {
+            let now = now_iso();
+            let msg_id_js = match provider_msg_id {
+                Some(id) => id.into(),
+                None => wasm_bindgen::JsValue::NULL,
+            };
+            db.prepare(
+                "UPDATE deliveries
+                 SET status = 'sent', lease_until = NULL, last_error = NULL,
+                     provider_message_id = COALESCE(?, provider_message_id),
+                     sent_at = ?, updated_at = ?
+                 WHERE id = ? AND status = 'queued'",
+            )
+            .bind(&[
+                msg_id_js,
+                now.clone().into(),
+                now.into(),
+                job.delivery_id.clone().into(),
+            ])?
+            .run()
+            .await?;
+            recalculate_issue_counts(db, &job.issue_id).await?;
+            Ok(true)
+        }
+    }
+}
 
-    let subject = row_str(&issue, "subject");
-    let body_md = row_str(&issue, "body_markdown");
-    let inner_html = row_opt_str(&issue, "body_html")
+async fn dispatch_email(
+    env: &Env,
+    job: &SendDeliveryJob,
+    delivery: &serde_json::Value,
+) -> Result<()> {
+    let subject = row_opt_str(delivery, "var_subject")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| row_str(delivery, "subject"));
+    let body_md = row_opt_str(delivery, "var_md")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| row_str(delivery, "body_markdown"));
+    let inner_html = row_opt_str(delivery, "var_html")
+        .or_else(|| row_opt_str(delivery, "body_html"))
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| markdown_to_html(&body_md));
 
-    let list_name = row_str(&output, "name");
-    let from_name = row_str(&output, "from_name");
-    let from_email = row_str(&output, "from_email");
-    let reply_to = row_opt_str(&output, "reply_to").filter(|s| !s.trim().is_empty());
+    let acct_cfg: serde_json::Value = row_opt_str(delivery, "acct_config")
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let list_name = row_str(delivery, "list_name");
+    let from_name = acct_cfg
+        .get("fromName")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| row_str(delivery, "from_name"));
+    let from_email = acct_cfg
+        .get("fromEmail")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| row_str(delivery, "from_email"));
+    let reply_to = acct_cfg
+        .get("replyTo")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .or_else(|| row_opt_str(delivery, "reply_to").filter(|s| !s.trim().is_empty()));
 
     let secret = signing_secret(env).await?;
     let exp = now_epoch_secs() + UNSUB_TTL_SECS;
     let oid_vec = vec![job.output_id.clone()];
-    let unsub_tok = sign_token(
-        &secret,
-        TokenPurpose::Unsub,
-        &job.subscriber_id,
-        &oid_vec,
-        exp,
-    )?;
-    let manage_tok = sign_token(
-        &secret,
-        TokenPurpose::Manage,
-        &job.subscriber_id,
-        &oid_vec,
-        exp,
-    )?;
+    let sub_id =
+        row_opt_str(delivery, "subscriber_id").unwrap_or_else(|| job.subscriber_id.clone());
+    let unsub_tok = sign_token(&secret, TokenPurpose::Unsub, &sub_id, &oid_vec, exp)?;
+    let manage_tok = sign_token(&secret, TokenPurpose::Manage, &sub_id, &oid_vec, exp)?;
 
     let base = public_base_url(env, None);
     let unsub_url = format!("{base}/subscription/unsub/{unsub_tok}");
@@ -219,9 +422,12 @@ async fn process_primary_job(env: &Env, db: &D1Database, job: &SendDeliveryJob) 
     let html = wrap_html(&subject, &brand, logo.as_deref(), &inner_html, &footer);
     let text = wrap_text(&body_md, &footer);
 
+    let to_addr = row_opt_str(delivery, "address")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| row_str(delivery, "email"));
     let outbound = OutboundEmail {
         from: format_from(&from_name, &from_email)?,
-        to: job.email.clone(),
+        to: to_addr,
         subject,
         text: Some(text),
         html: Some(html),
@@ -236,26 +442,115 @@ async fn process_primary_job(env: &Env, db: &D1Database, job: &SendDeliveryJob) 
             ("X-GossipGirl-Issue".to_string(), job.issue_id.clone()),
         ],
     };
+    CloudflareEmailTransport::new(env).send(&outbound).await
+}
 
-    CloudflareEmailTransport::new(env).send(&outbound).await?;
+#[cfg(feature = "whatsapp")]
+async fn dispatch_whatsapp(env: &Env, delivery: &serde_json::Value) -> Result<Option<String>> {
+    let phone_number_id = row_opt_str(delivery, "acct_external_id")
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| Error::from("WhatsApp account missing phone_number_id"))?;
+    let token =
+        resolve_whatsapp_token(env, row_opt_str(delivery, "acct_secret").as_deref()).await?;
+    let to = row_str(delivery, "address");
+    let acct_cfg: serde_json::Value = row_opt_str(delivery, "acct_config")
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
 
-    let now = now_iso();
-    db.prepare(
-        "UPDATE deliveries SET status = 'sent', attempts = attempts + 1, last_error = NULL, sent_at = ?, updated_at = ? WHERE id = ?",
-    )
-    .bind(&[now.clone().into(), now.into(), job.delivery_id.clone().into()])?
-    .run()
-    .await?;
+    let template_name = row_opt_str(delivery, "template_name")
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            acct_cfg
+                .get("templateName")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+        });
 
-    recalculate_issue_counts(db, &job.issue_id).await?;
-    Ok(())
+    if let Some(tpl) = template_name {
+        let lang = row_opt_str(delivery, "template_lang")
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                acct_cfg
+                    .get("templateLang")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "en".to_string());
+        let mut params: Vec<String> = row_opt_str(delivery, "template_params_json")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        if params.is_empty() {
+            let subject = row_str(delivery, "subject");
+            let text = row_opt_str(delivery, "var_text")
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| row_str(delivery, "body_markdown"));
+            params.push(subject);
+            params.push(text.chars().take(900).collect());
+        }
+        let btn = row_opt_str(delivery, "button_url_param");
+        send_whatsapp_template(
+            &token,
+            &phone_number_id,
+            &to,
+            &tpl,
+            &lang,
+            &params,
+            btn.as_deref(),
+        )
+        .await
+        .map_err(|e| e.into_error())
+    } else {
+        let text = row_opt_str(delivery, "var_text")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                let subj = row_str(delivery, "subject");
+                let body = row_str(delivery, "body_markdown");
+                format!("*{subj}*\n\n{body}")
+            });
+        send_whatsapp_text(&token, &phone_number_id, &to, &text)
+            .await
+            .map_err(|e| e.into_error())
+    }
+}
+
+#[cfg(feature = "whatsapp")]
+async fn dispatch_whatsapp_channel(
+    env: &Env,
+    delivery: &serde_json::Value,
+) -> Result<Option<String>> {
+    let channel_id = row_opt_str(delivery, "acct_external_id")
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| Error::from("WhatsApp Channel account missing external_id"))?;
+    let acct_cfg: serde_json::Value = row_opt_str(delivery, "acct_config")
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let api_base = acct_cfg
+        .get("apiBase")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let token = match row_opt_str(delivery, "acct_secret").filter(|s| !s.is_empty()) {
+        Some(enc) => decrypt_secret(env, &enc).await.ok(),
+        None => None,
+    };
+    let text = row_opt_str(delivery, "var_text")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            let subj = row_str(delivery, "subject");
+            let body = row_str(delivery, "body_markdown");
+            format!("*{subj}*\n\n{body}")
+        });
+    send_whatsapp_channel_broadcast(api_base, token.as_deref(), &channel_id, &text)
+        .await
+        .map_err(|e| e.into_error())
 }
 
 async fn process_dlq_job(db: &D1Database, job: &SendDeliveryJob) -> Result<()> {
     let now = now_iso();
     db.prepare(
         "UPDATE deliveries SET status = 'failed', last_error = COALESCE(last_error, 'Dead-lettered after max retries'), updated_at = ? \
-         WHERE id = ? AND status != 'sent'",
+         WHERE id = ? AND status = 'queued'",
     )
     .bind(&[now.into(), job.delivery_id.clone().into()])?
     .run()
@@ -265,72 +560,27 @@ async fn process_dlq_job(db: &D1Database, job: &SendDeliveryJob) -> Result<()> {
     Ok(())
 }
 
-async fn record_attempt_error(db: &D1Database, delivery_id: &str, err: &str) -> Result<()> {
-    let now = now_iso();
-    let truncated: String = err.chars().take(500).collect();
-    db.prepare(
-        "UPDATE deliveries SET attempts = attempts + 1, last_error = ?, updated_at = ? WHERE id = ? AND status != 'sent'",
-    )
-    .bind(&[truncated.into(), now.into(), delivery_id.into()])?
-    .run()
-    .await?;
-    Ok(())
-}
-
 /// Recompute `sent_count` and `failed_count` on an issue and finalize its status
 /// when every delivery reaches a terminal state.
 pub async fn recalculate_issue_counts(db: &D1Database, issue_id: &str) -> Result<()> {
-    let row = db
-        .prepare(
-            "SELECT \
-               SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END) AS sent_cnt, \
-               SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_cnt, \
-               COUNT(*) AS total_cnt \
-             FROM deliveries WHERE issue_id = ?",
-        )
-        .bind(&[issue_id.into()])?
-        .first::<serde_json::Value>(None)
-        .await?;
-
-    let Some(row) = row else {
-        return Ok(());
-    };
-    let sent_cnt = row_i64(&row, "sent_cnt");
-    let failed_cnt = row_i64(&row, "failed_cnt");
-    let total_cnt = row_i64(&row, "total_cnt");
-    let now = now_iso();
-
-    if total_cnt > 0 && sent_cnt + failed_cnt >= total_cnt {
-        let final_status = if sent_cnt > 0 { "sent" } else { "failed" };
-        db.prepare(
-            "UPDATE issues SET status = ?, total_count = ?, sent_count = ?, failed_count = ?, sent_at = ?, updated_at = ? WHERE id = ?",
-        )
-        .bind(&[
-            final_status.into(),
-            js_i64(total_cnt),
-            js_i64(sent_cnt),
-            js_i64(failed_cnt),
-            now.clone().into(),
-            now.into(),
-            issue_id.into(),
-        ])?
-        .run()
-        .await?;
-    } else {
-        db.prepare(
-            "UPDATE issues SET total_count = ?, sent_count = ?, failed_count = ?, updated_at = ? WHERE id = ?",
-        )
-        .bind(&[
-            js_i64(total_cnt),
-            js_i64(sent_cnt),
-            js_i64(failed_cnt),
-            now.into(),
-            issue_id.into(),
-        ])?
-        .run()
-        .await?;
-    }
-
+    db.prepare(
+        "WITH counts AS (
+            SELECT count(*) AS total,
+                   count(*) FILTER (WHERE status IN ('sent', 'delivered', 'read')) AS sent,
+                   count(*) FILTER (WHERE status = 'failed') AS failed
+            FROM deliveries WHERE issue_id = ?1
+         )
+         UPDATE issues SET
+            total_count = counts.total, sent_count = counts.sent, failed_count = counts.failed,
+            status = CASE WHEN counts.sent + counts.failed < counts.total THEN 'sending'
+                          WHEN counts.failed > 0 THEN 'failed' ELSE 'sent' END,
+            sent_at = CASE WHEN counts.sent = counts.total THEN ?2 ELSE NULL END,
+            updated_at = ?2
+         FROM counts WHERE issues.id = ?1 AND issues.status IN ('sending', 'sent', 'failed')",
+    )
+    .bind(&[issue_id.into(), now_iso().into()])?
+    .run()
+    .await?;
     Ok(())
 }
 

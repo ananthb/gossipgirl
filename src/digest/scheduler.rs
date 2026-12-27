@@ -2,8 +2,8 @@
 
 use worker::*;
 
-use crate::db::{row_bool, row_i64, row_str};
-use crate::digest::consolidator::{run_digest, DigestRecord};
+use crate::db::row_str;
+use crate::digest::consolidator::{run_digest, DigestRecord, DIGEST_QUERY};
 use crate::helpers::now_iso;
 
 /// Parsed UTC timestamp fields used to match digest cron schedules.
@@ -105,7 +105,7 @@ pub async fn run_scheduled(env: &Env) -> Result<()> {
     let started_at = now_iso();
 
     let rows = db
-        .prepare("SELECT * FROM digests WHERE enabled = 1")
+        .prepare(format!("{DIGEST_QUERY} WHERE d.enabled = 1"))
         .all()
         .await?
         .results::<serde_json::Value>()?;
@@ -125,20 +125,15 @@ pub async fn run_scheduled(env: &Env) -> Result<()> {
             }
         }
 
-        let input_ids: Vec<String> =
-            serde_json::from_str(&row_str(row, "input_ids_json")).unwrap_or_default();
-        let digest = DigestRecord {
-            id: row_str(row, "id"),
-            name: row_str(row, "name"),
-            input_ids,
-            output_id: row_str(row, "output_id"),
-            window_mode: row_str(row, "window_mode"),
-            upcoming_days: row_i64(row, "upcoming_days"),
-            use_ai: row_bool(row, "use_ai"),
-            system_prompt: row_str(row, "system_prompt"),
-            approval_mode: row_str(row, "approval_mode"),
-            subject_template: row_str(row, "subject_template"),
-            last_run_at,
+        let digest = match DigestRecord::from_row(row) {
+            Ok(digest) => digest,
+            Err(e) => {
+                console_log!(
+                    "digest scheduler: invalid digest {}: {e}",
+                    row_str(row, "id")
+                );
+                continue;
+            }
         };
 
         if let Err(e) = run_digest(env, &db, &digest, &now_ymd, &started_at, false).await {

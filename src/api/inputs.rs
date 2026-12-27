@@ -74,13 +74,13 @@ pub async fn create(
     }
     let body: InputWriteBody = match req.json().await {
         Ok(b) => b,
-        Err(e) => return json_error("invalid_body", &format!("Invalid input payload: {e}"), 400),
+        Err(e) => return json_error("invalid_body", &format!("Invalid feed: {e}"), 400),
     };
     if body.name.trim().is_empty() {
-        return json_error("invalid_body", "Input name is required.", 400);
+        return json_error("invalid_body", "Feed name is required.", 400);
     }
     if body.kind != "hugo_git" {
-        return json_error("invalid_kind", "Only hugo_git inputs are supported.", 400);
+        return json_error("invalid_kind", "Only Hugo feeds are supported.", 400);
     }
 
     let id = generate_id();
@@ -139,15 +139,15 @@ pub async fn update(
         .first::<serde_json::Value>(None)
         .await?;
     let Some(existing) = existing else {
-        return json_error("not_found", "Input not found.", 404);
+        return json_error("not_found", "Feed not found.", 404);
     };
 
     let body: InputWriteBody = match req.json().await {
         Ok(b) => b,
-        Err(e) => return json_error("invalid_body", &format!("Invalid input payload: {e}"), 400),
+        Err(e) => return json_error("invalid_body", &format!("Invalid feed: {e}"), 400),
     };
     if body.name.trim().is_empty() {
-        return json_error("invalid_body", "Input name is required.", 400);
+        return json_error("invalid_body", "Feed name is required.", 400);
     }
 
     let secret_encrypted = match body.secret.as_deref().map(str::trim) {
@@ -209,7 +209,7 @@ pub async fn test_input(
         .first::<serde_json::Value>(None)
         .await?;
     let Some(row) = row else {
-        return json_error("not_found", "Input not found.", 404);
+        return json_error("not_found", "Feed not found.", 404);
     };
 
     let kind = row_str(&row, "kind");

@@ -43,7 +43,7 @@ pub fn html(app_name: &str) -> String {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title>
-<meta name="description" content="Newsletter, double opt-in subscriptions, and AI digest studio.">
+<meta name="description" content="Create and send newsletters automatically from content feeds.">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 {stylesheets}{scripts}</head>
 <body>

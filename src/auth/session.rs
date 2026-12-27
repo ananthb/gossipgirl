@@ -109,7 +109,7 @@ pub async fn load_user_permissions(db: &D1Database, user_id: &str) -> Result<Use
 
     let output_rows = db
         .prepare(
-            "SELECT output_id, can_draft, can_publish FROM output_permissions WHERE user_id = ?",
+            "SELECT output_id, can_draft, can_publish, can_manage_subscribers FROM output_permissions WHERE user_id = ?",
         )
         .bind(&[user_id.into()])?
         .all()
@@ -118,6 +118,7 @@ pub async fn load_user_permissions(db: &D1Database, user_id: &str) -> Result<Use
 
     let mut output_draft_ids = Vec::new();
     let mut output_publish_ids = Vec::new();
+    let mut subscriber_manage_ids = Vec::new();
     for row in &output_rows {
         let oid = row_str(row, "output_id");
         if oid.is_empty() {
@@ -125,6 +126,9 @@ pub async fn load_user_permissions(db: &D1Database, user_id: &str) -> Result<Use
         }
         if row_bool(row, "can_draft") {
             output_draft_ids.push(oid.clone());
+        }
+        if row_bool(row, "can_manage_subscribers") {
+            subscriber_manage_ids.push(oid.clone());
         }
         if row_bool(row, "can_publish") {
             output_publish_ids.push(oid);
@@ -135,6 +139,7 @@ pub async fn load_user_permissions(db: &D1Database, user_id: &str) -> Result<Use
         input_read_ids,
         output_draft_ids,
         output_publish_ids,
+        subscriber_manage_ids,
     })
 }
 

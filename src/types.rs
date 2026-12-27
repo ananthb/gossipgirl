@@ -53,17 +53,68 @@ pub struct UserPermissions {
     pub input_read_ids: Vec<String>,
     pub output_draft_ids: Vec<String>,
     pub output_publish_ids: Vec<String>,
+    #[serde(default)]
+    pub subscriber_manage_ids: Vec<String>,
 }
 
-/// Queue message for delivering a single issue to a single subscriber.
+/// Supported delivery channels for Sender Accounts, Contact Endpoints, and Variants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::enum_variant_names)]
+pub enum Channel {
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "whatsapp")]
+    WhatsApp,
+    #[serde(rename = "whatsapp_channel")]
+    WhatsAppChannel,
+}
+
+impl Channel {
+    pub fn from_db(s: &str) -> Option<Self> {
+        match s {
+            "email" => Some(Self::Email),
+            "whatsapp" => Some(Self::WhatsApp),
+            "whatsapp_channel" => Some(Self::WhatsAppChannel),
+            _ => None,
+        }
+    }
+
+    pub fn as_db(self) -> &'static str {
+        match self {
+            Self::Email => "email",
+            Self::WhatsApp => "whatsapp",
+            Self::WhatsAppChannel => "whatsapp_channel",
+        }
+    }
+
+    pub fn is_broadcast(self) -> bool {
+        matches!(self, Self::WhatsAppChannel)
+    }
+}
+
+/// Queue message for delivering a single issue to a single endpoint or broadcast account.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendDeliveryJob {
     pub delivery_id: String,
     pub issue_id: String,
     pub output_id: String,
+    #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default = "default_email_channel")]
+    pub channel: String,
+    #[serde(default)]
     pub subscriber_id: String,
+    #[serde(default)]
+    pub endpoint_id: Option<String>,
+    #[serde(default)]
     pub email: String,
+    #[serde(default)]
+    pub address: String,
+}
+
+fn default_email_channel() -> String {
+    "email".to_string()
 }
 
 /// Content item pulled from a read-only input.

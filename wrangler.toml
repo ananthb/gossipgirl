@@ -100,6 +100,12 @@ OIDC_REQUIRE_CLIENT_SECRET = "1"
 #   TOKEN_SIGNING_SECRET     HMAC-SHA256 secret for opt-in / unsubscribe / manage links
 #   ENCRYPTION_KEY           32-byte key (base64 or hex) for AES-256-GCM sealing of input tokens
 #   TURNSTILE_SECRET_KEY     Optional Cloudflare Turnstile secret key
+#   META_APP_ID              Optional Meta App ID for WhatsApp Embedded Signup
+#   META_APP_SECRET          Optional Meta App Secret for /webhook/whatsapp HMAC-SHA256 & OAuth
+#   WHATSAPP_VERIFY_TOKEN    Optional verify token for GET /webhook/whatsapp
+#   WHATSAPP_ACCESS_TOKEN    Optional platform fallback Meta Graph API token
+#   WHATSAPP_SIGNUP_CONFIG_ID Optional Meta Embedded Signup config ID
+#   WHATSAPP_WABA_ID         Optional fallback WhatsApp Business Account ID
 #
 # Example Cloudflare Secrets Store bindings (resolved automatically by `secret_async`):
 # [[secrets_store_secrets]]

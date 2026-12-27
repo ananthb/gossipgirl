@@ -158,6 +158,37 @@ pub fn normalize_email(raw: &str) -> Option<String> {
     Some(trimmed)
 }
 
+/// Normalize a phone number to E.164 (`+<7..15 digits>`).
+/// Strips whitespace, hyphens, parentheses, and dots; accepts `00` international prefix.
+#[cfg_attr(not(feature = "whatsapp"), allow(dead_code))]
+pub fn normalize_phone(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_prefix = if let Some(rest) = trimmed.strip_prefix('+') {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix("00") {
+        rest
+    } else {
+        trimmed
+    };
+    let mut digits = String::with_capacity(without_prefix.len());
+    for ch in without_prefix.chars() {
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+        } else if matches!(ch, ' ' | '-' | '(' | ')' | '.') {
+            continue;
+        } else {
+            return None;
+        }
+    }
+    if !(7..=15).contains(&digits.len()) || digits.starts_with('0') {
+        return None;
+    }
+    Some(format!("+{digits}"))
+}
+
 /// Derive a URL-safe slug from a display name.
 pub fn slugify(input: &str) -> String {
     let mut out = String::with_capacity(input.len());

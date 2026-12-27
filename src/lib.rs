@@ -17,6 +17,8 @@ mod queue;
 mod shell;
 mod signup;
 mod types;
+#[cfg(feature = "whatsapp")]
+mod whatsapp;
 
 use helpers::{app_name, is_dev_mode};
 
@@ -116,6 +118,11 @@ async fn handle_request(req: Request, env: &Env) -> Result<Response> {
 
     if path.starts_with("/subscription/") {
         return signup::handle_public_subscription(req, env.clone(), path).await;
+    }
+
+    #[cfg(feature = "whatsapp")]
+    if path == "/webhook/whatsapp" || path == "/webhooks/whatsapp" {
+        return whatsapp::handle_webhook(req, env.clone()).await;
     }
 
     if let Some(key) = path.strip_prefix("/media/") {

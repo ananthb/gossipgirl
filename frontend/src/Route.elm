@@ -73,13 +73,13 @@ title route =
             "Dashboard"
 
         Inputs ->
-            "Inputs"
+            "Feeds"
 
         Outputs ->
-            "Outputs"
+            "Subscriber Lists"
 
         Issues ->
-            "Issues"
+            "Campaigns"
 
         Digests ->
             "Digests"

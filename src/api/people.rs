@@ -4,15 +4,20 @@ use serde::Deserialize;
 use worker::*;
 
 use crate::auth::session::load_user_permissions;
-use crate::auth::Principal;
+use crate::auth::{rbac::RbacError, Principal};
 use crate::db::{row_opt_str, row_str};
-use crate::helpers::{generate_id, json_error, json_response, normalize_email, now_iso};
+use crate::helpers::{
+    generate_id, json_error, json_response, normalize_email, normalize_phone, now_iso,
+};
 use crate::types::UserRole;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SubscriberWriteBody {
+    #[serde(default)]
     email: String,
+    #[serde(default)]
+    whatsapp: String,
     #[serde(default)]
     name: String,
     #[serde(default)]
@@ -36,6 +41,7 @@ struct UpdatePermissionsBody {
     output_draft_ids: Vec<String>,
     #[serde(default)]
     output_publish_ids: Vec<String>,
+    subscriber_manage_ids: Option<Vec<String>>,
 }
 
 pub async fn list_subscribers(
@@ -43,17 +49,54 @@ pub async fn list_subscribers(
     db: &D1Database,
     principal: &Principal,
 ) -> Result<Response> {
-    if let Err(e) = principal.require_admin() {
-        return e.into_response();
-    }
-    let url = req.url()?;
-    let output_filter = url
+    let output_filter = req
+        .url()?
         .query_pairs()
         .find(|(k, _)| k == "outputId")
-        .map(|(_, v)| v.to_string());
-
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_default();
+    if !output_filter.is_empty() && !principal.can_manage_subscribers(&output_filter) {
+        return RbacError::SubscriberManageDenied.into_response();
+    }
+    if !principal.is_admin() && principal.permissions.subscriber_manage_ids.is_empty() {
+        return RbacError::SubscriberManageDenied.into_response();
+    }
     let rows = db
-        .prepare("SELECT * FROM subscribers ORDER BY created_at DESC LIMIT 500")
+        .prepare(
+            "SELECT s.id, COALESCE(s.email, '') AS email, s.name, s.status, s.created_at, s.updated_at,
+                    (SELECT json_group_array(json_object(
+                        'id', ep.id, 'channel', ep.channel, 'address', ep.address, 'status', ep.status))
+                     FROM subscriber_endpoints ep
+                     WHERE ep.subscriber_id = s.id) AS endpoints,
+                    (SELECT json_group_array(json_object(
+                        'endpointId', es.endpoint_id, 'channel', ep.channel, 'address', ep.address,
+                        'outputId', es.output_id, 'status', es.status,
+                        'confirmedAt', es.confirmed_at, 'unsubscribedAt', es.unsubscribed_at))
+                     FROM endpoint_subscriptions es
+                     JOIN subscriber_endpoints ep ON ep.id = es.endpoint_id
+                     WHERE es.subscriber_id = s.id AND (?2 = '' OR es.output_id = ?2)
+                       AND (?1 OR EXISTS (
+                           SELECT 1 FROM output_permissions p
+                           WHERE p.user_id = ?3 AND p.output_id = es.output_id
+                             AND p.can_manage_subscribers = 1
+                       ))) AS memberships
+             FROM subscribers s
+             WHERE (?1 AND ?2 = '') OR EXISTS (
+                 SELECT 1 FROM endpoint_subscriptions es
+                 WHERE es.subscriber_id = s.id AND (?2 = '' OR es.output_id = ?2)
+                   AND (?1 OR EXISTS (
+                       SELECT 1 FROM output_permissions p
+                       WHERE p.user_id = ?3 AND p.output_id = es.output_id
+                         AND p.can_manage_subscribers = 1
+                   ))
+             )
+             ORDER BY s.created_at DESC LIMIT 500",
+        )
+        .bind(&[
+            crate::db::js_bool(principal.is_admin()),
+            output_filter.into(),
+            principal.user.id.clone().into(),
+        ])?
         .all()
         .await?
         .results::<serde_json::Value>()?;
@@ -61,36 +104,21 @@ pub async fn list_subscribers(
     let mut subscribers = Vec::new();
     for row in &rows {
         let sid = row_str(row, "id");
-        let sub_rows = db
-            .prepare(
-                "SELECT output_id, status, confirmed_at, unsubscribed_at FROM subscriptions WHERE subscriber_id = ?",
-            )
-            .bind(&[sid.clone().into()])?
-            .all()
-            .await?
-            .results::<serde_json::Value>()?;
-
-        if let Some(ref want) = output_filter {
-            if !want.is_empty() && !sub_rows.iter().any(|s| row_str(s, "output_id") == *want) {
-                continue;
-            }
-        }
-
-        let subscriptions: Vec<serde_json::Value> = sub_rows
+        let endpoints: Vec<serde_json::Value> =
+            serde_json::from_str(&row_str(row, "endpoints")).unwrap_or_default();
+        let subscriptions: Vec<serde_json::Value> =
+            serde_json::from_str(&row_str(row, "memberships")).unwrap_or_default();
+        let whatsapp = endpoints
             .iter()
-            .map(|s| {
-                serde_json::json!({
-                    "outputId": row_str(s, "output_id"),
-                    "status": row_str(s, "status"),
-                    "confirmedAt": row_opt_str(s, "confirmed_at"),
-                    "unsubscribedAt": row_opt_str(s, "unsubscribed_at"),
-                })
-            })
-            .collect();
-
+            .find(|e| e.get("channel").and_then(|c| c.as_str()) == Some("whatsapp"))
+            .and_then(|e| e.get("address").and_then(|a| a.as_str()))
+            .unwrap_or("")
+            .to_string();
         subscribers.push(serde_json::json!({
             "id": sid,
             "email": row_str(row, "email"),
+            "whatsapp": whatsapp,
+            "endpoints": endpoints,
             "name": row_str(row, "name"),
             "status": row_str(row, "status"),
             "subscriptions": subscriptions,
@@ -107,9 +135,6 @@ pub async fn upsert_subscriber(
     db: &D1Database,
     principal: &Principal,
 ) -> Result<Response> {
-    if let Err(e) = principal.require_admin() {
-        return e.into_response();
-    }
     let body: SubscriberWriteBody = match req.json().await {
         Ok(b) => b,
         Err(e) => {
@@ -120,87 +145,267 @@ pub async fn upsert_subscriber(
             )
         }
     };
-    let Some(email) = normalize_email(&body.email) else {
+    let email = if body.email.trim().is_empty() {
+        None
+    } else {
+        match normalize_email(&body.email) {
+            Some(e) => Some(e),
+            None => {
+                return json_error(
+                    "invalid_email",
+                    "Please provide a valid email address.",
+                    400,
+                )
+            }
+        }
+    };
+    let whatsapp = if !cfg!(feature = "whatsapp") || body.whatsapp.trim().is_empty() {
+        None
+    } else {
+        match normalize_phone(&body.whatsapp) {
+            Some(p) => Some(p),
+            None => {
+                return json_error(
+                    "invalid_phone",
+                    "Please provide a valid WhatsApp phone number in international format (e.g. +919876543210).",
+                    400,
+                )
+            }
+        }
+    };
+    if email.is_none() && whatsapp.is_none() {
         return json_error(
-            "invalid_email",
-            "Please provide a valid email address.",
+            "invalid_body",
+            "Please provide an email address, a WhatsApp number, or both.",
             400,
         );
-    };
+    }
+    if body.output_ids.is_empty() && !principal.is_admin() {
+        return RbacError::SubscriberManageDenied.into_response();
+    }
+    if !body
+        .output_ids
+        .iter()
+        .all(|id| principal.can_manage_subscribers(id))
+        || (!principal.is_admin() && body.status != "enabled")
+    {
+        return RbacError::SubscriberManageDenied.into_response();
+    }
+
+    if !crate::db::lists_exist(db, &body.output_ids).await? {
+        return json_error("invalid_list", "Choose valid subscriber lists.", 400);
+    }
     let status = if body.status == "blocklisted" {
         "blocklisted"
     } else {
         "enabled"
     };
-
     let now = now_iso();
-    let existing = db
-        .prepare("SELECT id FROM subscribers WHERE email = ? COLLATE NOCASE")
-        .bind(&[email.clone().into()])?
-        .first::<serde_json::Value>(None)
-        .await?;
 
-    let id = match existing {
-        Some(row) => {
-            let sid = row_str(&row, "id");
-            db.prepare("UPDATE subscribers SET name = ?, status = ?, updated_at = ? WHERE id = ?")
-                .bind(&[
-                    body.name.trim().into(),
-                    status.into(),
-                    now.clone().into(),
-                    sid.clone().into(),
-                ])?
-                .run()
-                .await?;
-            sid
+    // Resolve existing subscriber by email endpoint or WhatsApp endpoint.
+    let mut existing_sub_id: Option<String> = None;
+    if let Some(ref em) = email {
+        if let Some(row) = db
+            .prepare(
+                "SELECT subscriber_id FROM subscriber_endpoints WHERE channel = 'email' AND address = ? COLLATE NOCASE",
+            )
+            .bind(&[em.as_str().into()])?
+            .first::<serde_json::Value>(None)
+            .await?
+        {
+            existing_sub_id = row_opt_str(&row, "subscriber_id");
         }
-        None => {
-            let sid = generate_id();
+    }
+    if existing_sub_id.is_none() {
+        if let Some(ref wa) = whatsapp {
+            if let Some(row) = db
+                .prepare(
+                    "SELECT subscriber_id FROM subscriber_endpoints WHERE channel = 'whatsapp' AND address = ? COLLATE NOCASE",
+                )
+                .bind(&[wa.as_str().into()])?
+                .first::<serde_json::Value>(None)
+                .await?
+            {
+                existing_sub_id = row_opt_str(&row, "subscriber_id");
+            }
+        }
+    }
+
+    let sub_id = existing_sub_id.clone().unwrap_or_else(generate_id);
+    let mut statements = Vec::new();
+    let email_js = match &email {
+        Some(e) => e.as_str().into(),
+        None => wasm_bindgen::JsValue::NULL,
+    };
+    if existing_sub_id.is_none() {
+        statements.push(
             db.prepare(
-                "INSERT INTO subscribers (id, email, name, status, attribs_json, created_at, updated_at) \
+                "INSERT INTO subscribers (id, email, name, status, attribs_json, created_at, updated_at)
                  VALUES (?, ?, ?, ?, '{}', ?, ?)",
             )
             .bind(&[
-                sid.clone().into(),
-                email.clone().into(),
+                sub_id.as_str().into(),
+                email_js,
                 body.name.trim().into(),
                 status.into(),
-                now.clone().into(),
-                now.clone().into(),
-            ])?
-            .run()
-            .await?;
-            sid
-        }
+                now.as_str().into(),
+                now.as_str().into(),
+            ])?,
+        );
+    } else if principal.is_admin() {
+        statements.push(
+            db.prepare(
+                "UPDATE subscribers SET email = COALESCE(?, email), name = ?, status = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(&[
+                email_js,
+                body.name.trim().into(),
+                status.into(),
+                now.as_str().into(),
+                sub_id.as_str().into(),
+            ])?,
+        );
+    }
+
+    let ep_status = if status == "blocklisted" {
+        "opted_out"
+    } else {
+        "active"
     };
+    let mut active_endpoints: Vec<(String, String)> = Vec::new();
+    if let Some(ref em) = email {
+        let ep_id = format!("ep:email:{sub_id}");
+        statements.push(
+            db.prepare(
+                "INSERT INTO subscriber_endpoints (id, subscriber_id, channel, address, status, verified_at, meta_json, created_at, updated_at)
+                 VALUES (?, ?, 'email', ?, ?, ?, '{}', ?, ?)
+                 ON CONFLICT(channel, address) DO UPDATE SET
+                     status = CASE WHEN ? THEN excluded.status ELSE subscriber_endpoints.status END,
+                     updated_at = excluded.updated_at",
+            )
+            .bind(&[
+                ep_id.as_str().into(),
+                sub_id.as_str().into(),
+                em.as_str().into(),
+                ep_status.into(),
+                now.as_str().into(),
+                now.as_str().into(),
+                now.as_str().into(),
+                crate::db::js_bool(principal.is_admin()),
+            ])?,
+        );
+        active_endpoints.push(("email".to_string(), em.clone()));
+    }
+    if let Some(ref wa) = whatsapp {
+        let ep_id = format!("ep:whatsapp:{sub_id}");
+        statements.push(
+            db.prepare(
+                "INSERT INTO subscriber_endpoints (id, subscriber_id, channel, address, status, verified_at, meta_json, created_at, updated_at)
+                 VALUES (?, ?, 'whatsapp', ?, ?, ?, '{}', ?, ?)
+                 ON CONFLICT(channel, address) DO UPDATE SET
+                     status = CASE WHEN ? THEN excluded.status ELSE subscriber_endpoints.status END,
+                     updated_at = excluded.updated_at",
+            )
+            .bind(&[
+                ep_id.as_str().into(),
+                sub_id.as_str().into(),
+                wa.as_str().into(),
+                ep_status.into(),
+                now.as_str().into(),
+                now.as_str().into(),
+                now.as_str().into(),
+                crate::db::js_bool(principal.is_admin()),
+            ])?,
+        );
+        active_endpoints.push(("whatsapp".to_string(), wa.clone()));
+    }
 
     for oid in &body.output_ids {
-        db.prepare(
-            "INSERT INTO subscriptions (subscriber_id, output_id, status, confirmed_at, unsubscribed_at, created_at, updated_at) \
-             VALUES (?, ?, 'confirmed', ?, NULL, ?, ?) \
-             ON CONFLICT(subscriber_id, output_id) DO UPDATE SET status = 'confirmed', confirmed_at = COALESCE(subscriptions.confirmed_at, excluded.confirmed_at), unsubscribed_at = NULL, updated_at = excluded.updated_at",
-        )
-        .bind(&[
-            id.clone().into(),
-            oid.clone().into(),
-            now.clone().into(),
-            now.clone().into(),
-            now.clone().into(),
-        ])?
-        .run()
-        .await?;
+        for (ch, addr) in &active_endpoints {
+            statements.push(
+                db.prepare(
+                    "INSERT INTO endpoint_subscriptions (endpoint_id, subscriber_id, output_id, status, confirmed_at, unsubscribed_at, created_at, updated_at)
+                     VALUES (
+                         (SELECT id FROM subscriber_endpoints WHERE channel = ? AND address = ? COLLATE NOCASE),
+                         ?, ?, 'confirmed', ?, NULL, ?, ?
+                     )
+                     ON CONFLICT(endpoint_id, output_id) DO UPDATE SET
+                         status = 'confirmed',
+                         confirmed_at = COALESCE(endpoint_subscriptions.confirmed_at, excluded.confirmed_at),
+                         unsubscribed_at = NULL,
+                         updated_at = excluded.updated_at",
+                )
+                .bind(&[
+                    ch.as_str().into(),
+                    addr.as_str().into(),
+                    sub_id.as_str().into(),
+                    oid.as_str().into(),
+                    now.as_str().into(),
+                    now.as_str().into(),
+                    now.as_str().into(),
+                ])?,
+            );
+        }
+        if email.is_some() {
+            statements.push(
+                db.prepare(
+                    "INSERT INTO subscriptions (subscriber_id, output_id, status, confirmed_at, unsubscribed_at, created_at, updated_at)
+                     VALUES (?, ?, 'confirmed', ?, NULL, ?, ?)
+                     ON CONFLICT(subscriber_id, output_id) DO UPDATE SET
+                         status = 'confirmed',
+                         confirmed_at = COALESCE(subscriptions.confirmed_at, excluded.confirmed_at),
+                         unsubscribed_at = NULL,
+                         updated_at = excluded.updated_at",
+                )
+                .bind(&[
+                    sub_id.as_str().into(),
+                    oid.as_str().into(),
+                    now.as_str().into(),
+                    now.as_str().into(),
+                    now.as_str().into(),
+                ])?,
+            );
+        }
     }
+    db.batch(statements).await?;
 
     json_response(
         &serde_json::json!({
-            "id": id,
-            "email": email,
+            "id": sub_id,
+            "email": email.unwrap_or_default(),
+            "whatsapp": whatsapp.unwrap_or_default(),
             "name": body.name.trim(),
             "status": status,
             "outputIds": body.output_ids,
         }),
         201,
     )
+}
+
+pub async fn unsubscribe(
+    db: &D1Database,
+    principal: &Principal,
+    subscriber_id: &str,
+    output_id: &str,
+) -> Result<Response> {
+    if !principal.can_manage_subscribers(output_id) {
+        return RbacError::SubscriberManageDenied.into_response();
+    }
+    let now = now_iso();
+    db.batch(vec![
+        db.prepare(
+            "UPDATE endpoint_subscriptions SET status = 'unsubscribed', unsubscribed_at = ?1, updated_at = ?1
+              WHERE subscriber_id = ?2 AND output_id = ?3 AND status <> 'unsubscribed'",
+        )
+        .bind(&[now.clone().into(), subscriber_id.into(), output_id.into()])?,
+        db.prepare(
+            "UPDATE subscriptions SET status = 'unsubscribed', unsubscribed_at = ?1, updated_at = ?1
+              WHERE subscriber_id = ?2 AND output_id = ?3 AND status <> 'unsubscribed'",
+        )
+        .bind(&[now.into(), subscriber_id.into(), output_id.into()])?,
+    ])
+    .await?;
+    json_response(&serde_json::json!({"ok": true}), 200)
 }
 
 pub async fn delete_subscriber(
@@ -278,58 +483,56 @@ pub async fn update_user_permissions(
         }
     };
 
-    if let Some(role) = body.role {
-        let now = now_iso();
-        db.prepare("UPDATE users SET role = ?, updated_at = ? WHERE id = ?")
-            .bind(&[role.as_db().into(), now.into(), user_id.into()])?
-            .run()
-            .await?;
-    }
-
-    db.prepare("DELETE FROM input_permissions WHERE user_id = ?")
-        .bind(&[user_id.into()])?
-        .run()
-        .await?;
-    for input_id in &body.input_read_ids {
-        db.prepare(
-            "INSERT INTO input_permissions (user_id, input_id, can_read) VALUES (?, ?, 1) \
-             ON CONFLICT(user_id, input_id) DO UPDATE SET can_read = 1",
-        )
-        .bind(&[user_id.into(), input_id.clone().into()])?
-        .run()
-        .await?;
-    }
-
-    db.prepare("DELETE FROM output_permissions WHERE user_id = ?")
-        .bind(&[user_id.into()])?
-        .run()
-        .await?;
-
-    let mut all_output_ids: Vec<String> = body.output_draft_ids.clone();
-    for oid in &body.output_publish_ids {
-        if !all_output_ids.iter().any(|existing| existing == oid) {
-            all_output_ids.push(oid.clone());
+    let subscriber_ids = match body.subscriber_manage_ids {
+        Some(ids) => ids,
+        None => {
+            load_user_permissions(db, user_id)
+                .await?
+                .subscriber_manage_ids
         }
+    };
+    let mut statements = Vec::new();
+    if let Some(role) = body.role {
+        statements.push(
+            db.prepare("UPDATE users SET role = ?, updated_at = ? WHERE id = ?")
+                .bind(&[role.as_db().into(), now_iso().into(), user_id.into()])?,
+        );
     }
-    for oid in &all_output_ids {
-        let can_draft = if body.output_draft_ids.iter().any(|x| x == oid) {
-            1.0
-        } else {
-            0.0
-        };
-        let can_publish = if body.output_publish_ids.iter().any(|x| x == oid) {
-            1.0
-        } else {
-            0.0
-        };
-        db.prepare(
-            "INSERT INTO output_permissions (user_id, output_id, can_draft, can_publish) VALUES (?, ?, ?, ?)",
-        )
-        .bind(&[user_id.into(), oid.clone().into(), can_draft.into(), can_publish.into()])?
-        .run()
-        .await?;
+    statements.push(
+        db.prepare("DELETE FROM input_permissions WHERE user_id = ?")
+            .bind(&[user_id.into()])?,
+    );
+    for input_id in &body.input_read_ids {
+        statements.push(
+            db.prepare(
+                "INSERT INTO input_permissions (user_id, input_id, can_read) VALUES (?, ?, 1)
+              ON CONFLICT(user_id, input_id) DO UPDATE SET can_read = 1",
+            )
+            .bind(&[user_id.into(), input_id.clone().into()])?,
+        );
     }
-
+    statements.push(
+        db.prepare("DELETE FROM output_permissions WHERE user_id = ?")
+            .bind(&[user_id.into()])?,
+    );
+    let all_output_ids: std::collections::BTreeSet<_> = body
+        .output_draft_ids
+        .iter()
+        .chain(&body.output_publish_ids)
+        .chain(&subscriber_ids)
+        .collect();
+    for oid in all_output_ids {
+        statements.push(db.prepare(
+            "INSERT INTO output_permissions (user_id, output_id, can_draft, can_publish, can_manage_subscribers)
+              VALUES (?, ?, ?, ?, ?)",
+        ).bind(&[
+            user_id.into(), oid.clone().into(),
+            crate::db::js_bool(body.output_draft_ids.contains(oid)),
+            crate::db::js_bool(body.output_publish_ids.contains(oid)),
+            crate::db::js_bool(subscriber_ids.contains(oid)),
+        ])?);
+    }
+    db.batch(statements).await?;
     let perms = load_user_permissions(db, user_id).await?;
     json_response(
         &serde_json::json!({ "ok": true, "userId": user_id, "permissions": perms }),
