@@ -81,6 +81,8 @@ pub struct GroupGrantSpec {
     pub draft_outputs: Vec<String>,
     #[serde(default)]
     pub publish_outputs: Vec<String>,
+    #[serde(default)]
+    pub subscriber_manage_outputs: Vec<String>,
 }
 
 /// Sanitize a post-login redirect path so open redirects are impossible.
@@ -180,6 +182,13 @@ pub fn resolve_group_grants(
                 .any(|p| p.trim() == "*" || p == name)
         }) {
             perms.output_publish_ids.push(id.clone());
+        }
+        if matched_specs.iter().any(|spec| {
+            spec.subscriber_manage_outputs
+                .iter()
+                .any(|p| p.trim() == "*" || p == name)
+        }) {
+            perms.subscriber_manage_ids.push(id.clone());
         }
     }
 
@@ -551,7 +560,11 @@ async fn apply_group_grants(
     }
 
     let mut output_ids: Vec<String> = perms.output_draft_ids.clone();
-    for oid in &perms.output_publish_ids {
+    for oid in perms
+        .output_publish_ids
+        .iter()
+        .chain(perms.subscriber_manage_ids.iter())
+    {
         if !output_ids.iter().any(|existing| existing == oid) {
             output_ids.push(oid.clone());
         }
@@ -559,17 +572,20 @@ async fn apply_group_grants(
     for oid in &output_ids {
         let can_draft = perms.output_draft_ids.iter().any(|x| x == oid);
         let can_publish = perms.output_publish_ids.iter().any(|x| x == oid);
+        let can_manage = perms.subscriber_manage_ids.iter().any(|x| x == oid);
         db.prepare(
-            "INSERT INTO output_permissions (user_id, output_id, can_draft, can_publish) VALUES (?, ?, ?, ?) \
+            "INSERT INTO output_permissions (user_id, output_id, can_draft, can_publish, can_manage_subscribers) VALUES (?, ?, ?, ?, ?) \
              ON CONFLICT(user_id, output_id) DO UPDATE SET \
              can_draft = MAX(output_permissions.can_draft, excluded.can_draft), \
-             can_publish = MAX(output_permissions.can_publish, excluded.can_publish)",
+             can_publish = MAX(output_permissions.can_publish, excluded.can_publish), \
+             can_manage_subscribers = MAX(output_permissions.can_manage_subscribers, excluded.can_manage_subscribers)",
         )
         .bind(&[
             user_id.into(),
             oid.clone().into(),
             js_bool(can_draft),
             js_bool(can_publish),
+            js_bool(can_manage),
         ])?
         .run()
         .await?;

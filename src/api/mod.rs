@@ -2,6 +2,7 @@
 
 pub mod accounts;
 pub mod digests;
+pub mod import;
 pub mod inputs;
 pub mod issues;
 pub mod media;
@@ -213,6 +214,10 @@ pub async fn handle(req: Request, env: Env, path: &str) -> Result<Response> {
 
     if path == "/api/media" && method == Method::Post {
         return media::upload(req, &env, &principal).await;
+    }
+
+    if path == "/api/import/listmonk" && method == Method::Post {
+        return import::import_listmonk(req, &db, &principal).await;
     }
 
     json_error("not_found", "API endpoint not found.", 404)

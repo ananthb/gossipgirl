@@ -117,10 +117,6 @@ pub fn parse_signup_json(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    if list_ids.is_empty() {
-        return Err("Please select at least one list to subscribe to.");
-    }
-
     Ok(ParsedSignupInput {
         email,
         name,
@@ -159,9 +155,6 @@ pub fn parse_signup_pairs(
     }
 
     let email = normalize_email(&email_raw).ok_or("Please provide a valid email address.")?;
-    if list_ids.is_empty() {
-        return Err("Please select at least one list to subscribe to.");
-    }
 
     Ok(ParsedSignupInput {
         email,
@@ -244,11 +237,13 @@ async fn handle_get_lists(env: &Env) -> Result<Response> {
         })
         .collect();
 
+    let site_key = env_opt(env, "TURNSTILE_SITE_KEY");
     json_response(
         &serde_json::json!({
             "appName": app_name(env),
             "outputs": outputs,
-            "turnstileSiteKey": env_opt(env, "TURNSTILE_SITE_KEY"),
+            "turnstileSiteKey": site_key,
+            "sitekey": site_key,
         }),
         200,
     )
@@ -399,22 +394,45 @@ async fn handle_post_signup(req: Request, env: &Env) -> Result<Response> {
         return json_error("turnstile_failed", "Verification challenge failed.", 403);
     }
 
-    let placeholders = vec!["?"; parsed.list_ids.len()].join(", ");
-    let sql = format!(
-        "SELECT id, name, slug, description, from_name, from_email, reply_to, double_optin \
-         FROM outputs WHERE public_signup = 1 AND id IN ({placeholders})"
-    );
-    let params: Vec<wasm_bindgen::JsValue> = parsed
-        .list_ids
-        .iter()
-        .map(|id| id.as_str().into())
-        .collect();
-    let matched_rows = db
-        .prepare(&sql)
-        .bind(&params)?
+    let matched_rows = if parsed.list_ids.is_empty() {
+        let origin_host = req
+            .headers()
+            .get("Origin")
+            .ok()
+            .flatten()
+            .and_then(|o| extract_origin_host(&o));
+        let Some(host) = origin_host else {
+            return json_error(
+                "invalid_lists",
+                "Please select at least one list to subscribe to.",
+                400,
+            );
+        };
+        db.prepare(
+            "SELECT id, name, slug, description, from_name, from_email, reply_to, double_optin \
+             FROM outputs WHERE public_signup = 1 AND lower(name) = ?",
+        )
+        .bind(&[host.into()])?
         .all()
         .await?
-        .results::<serde_json::Value>()?;
+        .results::<serde_json::Value>()?
+    } else {
+        let placeholders = vec!["?"; parsed.list_ids.len()].join(", ");
+        let sql = format!(
+            "SELECT id, name, slug, description, from_name, from_email, reply_to, double_optin \
+             FROM outputs WHERE public_signup = 1 AND id IN ({placeholders})"
+        );
+        let params: Vec<wasm_bindgen::JsValue> = parsed
+            .list_ids
+            .iter()
+            .map(|id| id.as_str().into())
+            .collect();
+        db.prepare(sql)
+            .bind(&params)?
+            .all()
+            .await?
+            .results::<serde_json::Value>()?
+    };
 
     if matched_rows.is_empty() {
         return json_error(
@@ -970,7 +988,7 @@ mod tests {
         assert!(parse_signup_json(&bad_email).is_err());
 
         let no_list = serde_json::json!({ "email": "ok@example.com" });
-        assert!(parse_signup_json(&no_list).is_err());
+        assert!(parse_signup_json(&no_list).unwrap().list_ids.is_empty());
     }
 
     #[test]
