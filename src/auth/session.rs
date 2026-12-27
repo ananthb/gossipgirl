@@ -1,11 +1,13 @@
-//! D1-backed hashed sessions and CSRF request-header guard.
+//! D1-backed hashed sessions, tenant resolution, and CSRF request-header guard.
 
 use worker::*;
 
 use crate::auth::rbac::Principal;
 use crate::db::{js_i64, row_bool, row_i64, row_opt_str, row_str};
-use crate::helpers::{generate_token, json_error, now_epoch_secs, now_iso, sha256_hex};
-use crate::types::{User, UserPermissions, UserRole};
+use crate::helpers::{
+    generate_id, generate_token, json_error, now_epoch_secs, now_iso, sha256_hex, slugify,
+};
+use crate::types::{Tenant, User, UserPermissions, UserRole};
 
 pub const SESSION_COOKIE_NAME: &str = "gg_session";
 pub const CSRF_HEADER_NAME: &str = "X-GossipGirl-Request";
@@ -57,12 +59,27 @@ pub async fn create_session(req: &Request, db: &D1Database, user_id: &str) -> Re
     let expires_at = now + SESSION_TTL_SECONDS;
     let created_at = now_iso();
 
+    // Default active_tenant_id to the user's first tenant membership (if any).
+    let first_tenant = db
+        .prepare(
+            "SELECT tenant_id FROM tenant_members WHERE user_id = ? ORDER BY created_at ASC LIMIT 1",
+        )
+        .bind(&[user_id.into()])?
+        .first::<serde_json::Value>(None)
+        .await?
+        .and_then(|r| row_opt_str(&r, "tenant_id"));
+    let active_js = match first_tenant {
+        Some(tid) => tid.into(),
+        None => wasm_bindgen::JsValue::NULL,
+    };
+
     db.prepare(
-        "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+        "INSERT INTO sessions (token_hash, user_id, active_tenant_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
     )
     .bind(&[
         token_hash.into(),
         user_id.into(),
+        active_js,
         js_i64(expires_at),
         created_at.into(),
     ])?
@@ -73,6 +90,18 @@ pub async fn create_session(req: &Request, db: &D1Database, user_id: &str) -> Re
     Ok(format!(
         "{SESSION_COOKIE_NAME}={raw_token}; Path=/; HttpOnly{secure}; SameSite=Lax; Max-Age={SESSION_TTL_SECONDS}"
     ))
+}
+
+/// Update `sessions.active_tenant_id` for the current request's session.
+pub async fn set_session_tenant(req: &Request, db: &D1Database, tenant_id: &str) -> Result<()> {
+    if let Some(raw_token) = get_cookie(req, SESSION_COOKIE_NAME) {
+        let token_hash = sha256_hex(&raw_token);
+        db.prepare("UPDATE sessions SET active_tenant_id = ? WHERE token_hash = ?")
+            .bind(&[tenant_id.into(), token_hash.into()])?
+            .run()
+            .await?;
+    }
+    Ok(())
 }
 
 /// Delete the current session row from D1 if present.
@@ -93,11 +122,19 @@ pub fn clear_session_cookie(req: &Request) -> String {
     format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly{secure}; SameSite=Lax; Max-Age=0")
 }
 
-/// Load a user's explicit input/output grants from D1.
-pub async fn load_user_permissions(db: &D1Database, user_id: &str) -> Result<UserPermissions> {
+/// Load a user's explicit input/output grants within a specific tenant from D1.
+pub async fn load_user_permissions(
+    db: &D1Database,
+    tenant_id: &str,
+    user_id: &str,
+) -> Result<UserPermissions> {
     let input_rows = db
-        .prepare("SELECT input_id FROM input_permissions WHERE user_id = ? AND can_read = 1")
-        .bind(&[user_id.into()])?
+        .prepare(
+            "SELECT p.input_id FROM input_permissions p
+             JOIN inputs i ON i.id = p.input_id
+             WHERE p.user_id = ? AND i.tenant_id = ? AND p.can_read = 1",
+        )
+        .bind(&[user_id.into(), tenant_id.into()])?
         .all()
         .await?
         .results::<serde_json::Value>()?;
@@ -109,9 +146,12 @@ pub async fn load_user_permissions(db: &D1Database, user_id: &str) -> Result<Use
 
     let output_rows = db
         .prepare(
-            "SELECT output_id, can_draft, can_publish, can_manage_subscribers FROM output_permissions WHERE user_id = ?",
+            "SELECT p.output_id, p.can_draft, p.can_publish, p.can_manage_subscribers
+             FROM output_permissions p
+             JOIN outputs o ON o.id = p.output_id
+             WHERE p.user_id = ? AND o.tenant_id = ?",
         )
-        .bind(&[user_id.into()])?
+        .bind(&[user_id.into(), tenant_id.into()])?
         .all()
         .await?
         .results::<serde_json::Value>()?;
@@ -143,7 +183,101 @@ pub async fn load_user_permissions(db: &D1Database, user_id: &str) -> Result<Use
     })
 }
 
-/// Resolve the authenticated principal from the session cookie, if valid and unexpired.
+async fn load_user_tenants(
+    db: &D1Database,
+    user_id: &str,
+    is_superadmin: bool,
+) -> Result<Vec<Tenant>> {
+    let rows = if is_superadmin {
+        db.prepare(
+            "SELECT t.id, t.name, t.slug, t.plan, t.credits,
+                    COALESCE(tm.role, 'owner') AS role
+             FROM tenants t
+             LEFT JOIN tenant_members tm ON tm.tenant_id = t.id AND tm.user_id = ?
+             ORDER BY t.name ASC",
+        )
+        .bind(&[user_id.into()])?
+        .all()
+        .await?
+        .results::<serde_json::Value>()?
+    } else {
+        db.prepare(
+            "SELECT t.id, t.name, t.slug, t.plan, t.credits, tm.role
+             FROM tenant_members tm
+             JOIN tenants t ON t.id = tm.tenant_id
+             WHERE tm.user_id = ?
+             ORDER BY t.name ASC",
+        )
+        .bind(&[user_id.into()])?
+        .all()
+        .await?
+        .results::<serde_json::Value>()?
+    };
+
+    Ok(rows
+        .iter()
+        .map(|r| Tenant {
+            id: row_str(r, "id"),
+            name: row_str(r, "name"),
+            slug: row_str(r, "slug"),
+            plan: row_str(r, "plan"),
+            credits: row_i64(r, "credits"),
+            role: if is_superadmin {
+                UserRole::Owner
+            } else {
+                UserRole::from_db(&row_str(r, "role"))
+            },
+        })
+        .collect())
+}
+
+async fn ensure_personal_tenant(db: &D1Database, user: &User) -> Result<Tenant> {
+    let id = generate_id();
+    let label = user
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| user.email.split('@').next().unwrap_or("Workspace"));
+    let name = format!("{label}'s Workspace");
+    let short = &id[..8.min(id.len())];
+    let slug = format!("{}-{short}", slugify(label));
+    let now = now_iso();
+    db.batch(vec![
+        db.prepare(
+            "INSERT INTO tenants (id, name, slug, plan, credits, created_at, updated_at)
+             VALUES (?, ?, ?, 'free', 0, ?, ?)",
+        )
+        .bind(&[
+            id.as_str().into(),
+            name.as_str().into(),
+            slug.as_str().into(),
+            now.as_str().into(),
+            now.as_str().into(),
+        ])?,
+        db.prepare(
+            "INSERT INTO tenant_members (tenant_id, user_id, role, created_at, updated_at)
+             VALUES (?, ?, 'owner', ?, ?)",
+        )
+        .bind(&[
+            id.as_str().into(),
+            user.id.as_str().into(),
+            now.as_str().into(),
+            now.as_str().into(),
+        ])?,
+    ])
+    .await?;
+    Ok(Tenant {
+        id,
+        name,
+        slug,
+        plan: "free".to_string(),
+        credits: 0,
+        role: UserRole::Owner,
+    })
+}
+
+/// Resolve the authenticated principal and active tenant from the session cookie.
 pub async fn resolve_principal(req: &Request, db: &D1Database) -> Option<Principal> {
     let raw_token = get_cookie(req, SESSION_COOKIE_NAME)?;
     let token_hash = sha256_hex(&raw_token);
@@ -151,9 +285,10 @@ pub async fn resolve_principal(req: &Request, db: &D1Database) -> Option<Princip
 
     let row = db
         .prepare(
-            "SELECT s.expires_at, u.id, u.oidc_sub, u.email, u.name, u.role, u.created_at, u.updated_at \
-             FROM sessions s \
-             JOIN users u ON u.id = s.user_id \
+            "SELECT s.expires_at, s.active_tenant_id,
+                    u.id, u.oidc_sub, u.email, u.name, u.is_superadmin, u.created_at, u.updated_at
+             FROM sessions s
+             JOIN users u ON u.id = s.user_id
              WHERE s.token_hash = ?",
         )
         .bind(&[token_hash.clone().into()])
@@ -172,16 +307,56 @@ pub async fn resolve_principal(req: &Request, db: &D1Database) -> Option<Princip
         return None;
     }
 
-    let user = User {
+    let is_superadmin = row_bool(&row, "is_superadmin");
+    let mut user = User {
         id: row_str(&row, "id"),
         oidc_sub: row_opt_str(&row, "oidc_sub"),
         email: row_str(&row, "email"),
         name: row_opt_str(&row, "name"),
-        role: UserRole::from_db(&row_str(&row, "role")),
+        is_superadmin,
+        role: if is_superadmin {
+            UserRole::Owner
+        } else {
+            UserRole::Editor
+        },
         created_at: row_str(&row, "created_at"),
         updated_at: row_str(&row, "updated_at"),
     };
 
-    let permissions = load_user_permissions(db, &user.id).await.ok()?;
-    Some(Principal { user, permissions })
+    let mut tenants = load_user_tenants(db, &user.id, is_superadmin).await.ok()?;
+    if tenants.is_empty() {
+        let personal = ensure_personal_tenant(db, &user).await.ok()?;
+        tenants.push(personal);
+    }
+
+    let requested_tid = row_opt_str(&row, "active_tenant_id");
+    let active = requested_tid
+        .as_deref()
+        .and_then(|tid| tenants.iter().find(|t| t.id == tid))
+        .unwrap_or(&tenants[0]);
+    let tenant_id = active.id.clone();
+    let tenant_role = if is_superadmin {
+        UserRole::Owner
+    } else {
+        active.role
+    };
+    user.role = tenant_role;
+
+    if requested_tid.as_deref() != Some(tenant_id.as_str()) {
+        let _ = db
+            .prepare("UPDATE sessions SET active_tenant_id = ? WHERE token_hash = ?")
+            .bind(&[tenant_id.as_str().into(), token_hash.into()])
+            .ok()?
+            .run()
+            .await;
+    }
+
+    let permissions = load_user_permissions(db, &tenant_id, &user.id).await.ok()?;
+    Some(Principal {
+        user,
+        tenant_id,
+        tenant_role,
+        tenants,
+        permissions,
+    })
 }

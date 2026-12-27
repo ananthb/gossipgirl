@@ -25,6 +25,7 @@ module Api exposing
     , logout
     , publishIssue
     , setOutputAccounts
+    , switchTenant
     , testInput
     , testSendIssue
     , updateIssue
@@ -165,6 +166,16 @@ logout toMsg =
         { method = "POST"
         , url = "/auth/logout"
         , body = Http.emptyBody
+        , toMsg = toMsg
+        }
+
+
+switchTenant : String -> (Result Http.Error () -> msg) -> Cmd msg
+switchTenant tenantId toMsg =
+    mutateWhatever
+        { method = "POST"
+        , url = "/api/tenants/switch"
+        , body = Http.jsonBody (E.object [ ( "tenantId", E.string tenantId ) ])
         , toMsg = toMsg
         }
 
@@ -503,6 +514,8 @@ getAccounts toMsg =
 createAccount :
     { name : String
     , channel : String
+    , provider : String
+    , accountId : String
     , externalId : String
     , displayAddress : String
     , wabaId : String
@@ -521,12 +534,14 @@ createAccount payload toMsg =
                 (E.object
                     [ ( "name", E.string payload.name )
                     , ( "channel", E.string payload.channel )
+                    , ( "provider", E.string payload.provider )
                     , ( "externalId", E.string payload.externalId )
                     , ( "displayAddress", E.string payload.displayAddress )
                     , ( "secret", E.string payload.secret )
                     , ( "config"
                       , E.object
-                            [ ( "wabaId", E.string payload.wabaId )
+                            [ ( "accountId", E.string payload.accountId )
+                            , ( "wabaId", E.string payload.wabaId )
                             , ( "templateName", E.string payload.templateName )
                             , ( "templateLang", E.string "en" )
                             , ( "apiBase", E.string payload.apiBase )

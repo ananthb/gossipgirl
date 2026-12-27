@@ -140,8 +140,8 @@ pub async fn import_listmonk(
 
         db.batch(vec![
             db.prepare(
-                "INSERT INTO outputs (id, name, slug, description, from_name, from_email, reply_to, double_optin, public_signup, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                "INSERT INTO outputs (id, tenant_id, name, slug, description, from_name, from_email, reply_to, double_optin, public_signup, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(id) DO UPDATE SET
                      name = excluded.name,
                      description = excluded.description,
@@ -154,6 +154,7 @@ pub async fn import_listmonk(
             )
             .bind(&[
                 id.into(),
+                principal.tenant_id.as_str().into(),
                 name.into(),
                 slug.into(),
                 list.description.trim().into(),
@@ -166,8 +167,8 @@ pub async fn import_listmonk(
                 now.as_str().into(),
             ])?,
             db.prepare(
-                "INSERT INTO accounts (id, name, channel, provider, delivery_mode, external_id, display_address, config_json, secret_encrypted, enabled, status, created_at, updated_at)
-                 VALUES (?, ?, 'email', 'cloudflare_email', 'direct', NULL, ?, ?, NULL, 1, 'active', ?, ?)
+                "INSERT INTO accounts (id, tenant_id, name, channel, provider, delivery_mode, external_id, display_address, config_json, secret_encrypted, enabled, status, created_at, updated_at)
+                 VALUES (?, ?, ?, 'email', 'cloudflare_email', 'direct', NULL, ?, ?, NULL, 1, 'active', ?, ?)
                  ON CONFLICT(id) DO UPDATE SET
                      name = excluded.name,
                      display_address = excluded.display_address,
@@ -176,6 +177,7 @@ pub async fn import_listmonk(
             )
             .bind(&[
                 acct_id.as_str().into(),
+                principal.tenant_id.as_str().into(),
                 format!("{name} (Email)").into(),
                 from_email.into(),
                 cfg.clone().into(),
@@ -210,9 +212,9 @@ pub async fn import_listmonk(
         let new_id = generate_id();
         let mut stmts = vec![db
             .prepare(
-                "INSERT INTO subscribers (id, email, name, status, attribs_json, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT(email) DO UPDATE SET
+                "INSERT INTO subscribers (id, tenant_id, email, name, status, attribs_json, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(tenant_id, email) DO UPDATE SET
                      name = CASE WHEN excluded.name != '' THEN excluded.name ELSE subscribers.name END,
                      status = excluded.status,
                      attribs_json = excluded.attribs_json,
@@ -220,6 +222,7 @@ pub async fn import_listmonk(
             )
             .bind(&[
                 new_id.as_str().into(),
+                principal.tenant_id.as_str().into(),
                 email.as_str().into(),
                 sub.name.trim().into(),
                 status.into(),
@@ -249,7 +252,7 @@ pub async fn import_listmonk(
             stmts.push(
                 db.prepare(
                     "INSERT INTO subscriptions (subscriber_id, output_id, status, confirmed_at, unsubscribed_at, created_at, updated_at)
-                     VALUES ((SELECT id FROM subscribers WHERE email = ? COLLATE NOCASE), ?, ?, ?, ?, ?, ?)
+                     VALUES ((SELECT id FROM subscribers WHERE tenant_id = ? AND email = ? COLLATE NOCASE), ?, ?, ?, ?, ?, ?)
                      ON CONFLICT(subscriber_id, output_id) DO UPDATE SET
                          status = excluded.status,
                          confirmed_at = COALESCE(subscriptions.confirmed_at, excluded.confirmed_at),
@@ -257,6 +260,7 @@ pub async fn import_listmonk(
                          updated_at = excluded.updated_at",
                 )
                 .bind(&[
+                    principal.tenant_id.as_str().into(),
                     email.as_str().into(),
                     oid.into(),
                     st.into(),
@@ -289,11 +293,12 @@ pub async fn import_listmonk(
         };
         let mut stmts = vec![db
             .prepare(
-                "INSERT OR IGNORE INTO issues (id, output_id, digest_id, subject, body_markdown, body_html, status, created_by, total_count, sent_count, failed_count, sent_at, created_at, updated_at)
-                 VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?)",
+                "INSERT OR IGNORE INTO issues (id, tenant_id, output_id, digest_id, subject, body_markdown, body_html, status, created_by, total_count, sent_count, failed_count, sent_at, created_at, updated_at)
+                 VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?)",
             )
             .bind(&[
                 cid.as_str().into(),
+                principal.tenant_id.as_str().into(),
                 camp.output_ids[0].as_str().into(),
                 camp.subject.trim().into(),
                 camp.body_markdown.as_str().into(),

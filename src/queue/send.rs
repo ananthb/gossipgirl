@@ -10,7 +10,7 @@ use crate::db::{js_i64, row_opt_str, row_str};
 use crate::email::render::{
     markdown_to_html, wrap_html_branded, wrap_text, EmailBranding, EmailFooter,
 };
-use crate::email::{format_from, CloudflareEmailTransport, EmailTransport, OutboundEmail};
+use crate::email::{format_from, send_via_email_account, OutboundEmail};
 use crate::helpers::{app_name, env_opt, now_epoch_secs, now_iso, public_base_url};
 use crate::types::SendDeliveryJob;
 #[cfg(feature = "whatsapp")]
@@ -27,11 +27,12 @@ const UNSUB_TTL_SECS: i64 = 365 * 24 * 60 * 60;
 // Direct multi-channel deliveries (email + 1:1 WhatsApp Cloud API) keyed by endpoint_id.
 const PREPARE_DIRECT_DELIVERIES: &str = "
     INSERT INTO deliveries (
-        id, issue_id, output_id, account_id, channel, subscriber_id, endpoint_id,
+        id, tenant_id, issue_id, output_id, account_id, channel, subscriber_id, endpoint_id,
         email, address, status, created_at, updated_at
     )
     SELECT
         lower(hex(randomblob(16))),
+        i.tenant_id,
         i.id,
         COALESCE(MAX(CASE WHEN es.output_id = i.output_id THEN es.output_id END), MIN(es.output_id)),
         COALESCE(MAX(CASE WHEN es.output_id = i.output_id THEN oa.account_id END), MIN(oa.account_id)),
@@ -67,11 +68,12 @@ const PREPARE_DIRECT_DELIVERIES: &str = "
 // Broadcast deliveries (e.g. WhatsApp Channels) keyed by (issue_id, account_id).
 const PREPARE_BROADCAST_DELIVERIES: &str = "
     INSERT INTO deliveries (
-        id, issue_id, output_id, account_id, channel, subscriber_id, endpoint_id,
+        id, tenant_id, issue_id, output_id, account_id, channel, subscriber_id, endpoint_id,
         email, address, status, created_at, updated_at
     )
     SELECT
         lower(hex(randomblob(16))),
+        i.tenant_id,
         i.id,
         COALESCE(MAX(CASE WHEN oa.output_id = i.output_id THEN oa.output_id END), MIN(oa.output_id)),
         a.id,
@@ -240,7 +242,7 @@ async fn process_primary_job(env: &Env, db: &D1Database, job: &SendDeliveryJob) 
                     v.body_text AS var_text, v.template_name, v.template_lang,
                     v.template_params_json, v.button_url_param,
                     o.name AS list_name, o.from_name, o.from_email, o.reply_to, o.branding_json,
-                    a.external_id AS acct_external_id, a.display_address AS acct_display,
+                    a.provider AS acct_provider, a.external_id AS acct_external_id, a.display_address AS acct_display,
                     a.config_json AS acct_config, a.secret_encrypted AS acct_secret,
                     a.delivery_mode AS acct_mode, a.enabled AS acct_enabled,
                     ep.status AS ep_status, s.status AS sub_status, es.status AS es_status
@@ -453,7 +455,14 @@ async fn dispatch_email(
             ("X-GossipGirl-Issue".to_string(), job.issue_id.clone()),
         ],
     };
-    CloudflareEmailTransport::new(env).send(&outbound).await
+    send_via_email_account(
+        env,
+        row_opt_str(delivery, "acct_provider").as_deref(),
+        &acct_cfg,
+        row_opt_str(delivery, "acct_secret").as_deref(),
+        &outbound,
+    )
+    .await
 }
 
 #[cfg(feature = "whatsapp")]

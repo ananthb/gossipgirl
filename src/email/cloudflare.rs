@@ -1,9 +1,13 @@
-//! Cloudflare Email Service `[[send_email]]` transport using the structured API.
+//! Cloudflare Email Service transports:
+//! 1. `CloudflareEmailTransport`: built-in Worker `[[send_email]]` binding (`EMAIL`).
+//! 2. `CloudflareApiEmailTransport`: BYO Cloudflare account REST API
+//!    (`POST /client/v4/accounts/{account_id}/email/sending/send`).
 
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use worker::*;
 
+use crate::crypto::decrypt_secret;
 use crate::email::{filter_headers, EmailTransport, OutboundEmail};
 
 #[wasm_bindgen]
@@ -14,7 +18,7 @@ extern "C" {
     fn send(this: &SendEmailBinding, message: &JsValue) -> js_sys::Promise;
 }
 
-/// Sends email through the Worker's `EMAIL` binding.
+/// Sends email through the Worker's `EMAIL` (`[[send_email]]`) binding.
 pub struct CloudflareEmailTransport<'a> {
     env: &'a Env,
 }
@@ -71,6 +75,117 @@ impl EmailTransport for CloudflareEmailTransport<'_> {
             .await
             .map_err(|e| Error::from(format!("send_email failed: {}", describe_js_error(&e))))?;
         Ok(())
+    }
+}
+
+/// Sends email through a tenant's own Cloudflare account via the Email Sending REST API.
+pub struct CloudflareApiEmailTransport {
+    account_id: String,
+    api_token: String,
+}
+
+impl CloudflareApiEmailTransport {
+    pub fn new(account_id: String, api_token: String) -> Self {
+        Self {
+            account_id,
+            api_token,
+        }
+    }
+}
+
+impl EmailTransport for CloudflareApiEmailTransport {
+    async fn send(&self, outbound: &OutboundEmail) -> Result<()> {
+        let acct = self.account_id.trim();
+        let tok = self.api_token.trim();
+        if acct.is_empty() || tok.is_empty() {
+            return Err(Error::from(
+                "Cloudflare Email API account requires accountId and API token",
+            ));
+        }
+        let url =
+            format!("https://api.cloudflare.com/client/v4/accounts/{acct}/email/sending/send");
+        let mut payload = serde_json::json!({
+            "from": outbound.from,
+            "to": outbound.to,
+            "subject": outbound.subject,
+        });
+        if let Some(obj) = payload.as_object_mut() {
+            if let Some(text) = &outbound.text {
+                obj.insert("text".to_string(), serde_json::Value::String(text.clone()));
+            }
+            if let Some(html) = &outbound.html {
+                obj.insert("html".to_string(), serde_json::Value::String(html.clone()));
+            }
+            if let Some(reply_to) = &outbound.reply_to {
+                obj.insert(
+                    "reply_to".to_string(),
+                    serde_json::Value::String(reply_to.clone()),
+                );
+            }
+            let safe_headers = filter_headers(&outbound.headers);
+            if !safe_headers.is_empty() {
+                let mut hdr_map = serde_json::Map::new();
+                for (k, v) in safe_headers {
+                    hdr_map.insert(k, serde_json::Value::String(v));
+                }
+                obj.insert("headers".to_string(), serde_json::Value::Object(hdr_map));
+            }
+        }
+
+        let headers = Headers::new();
+        headers.set("Authorization", &format!("Bearer {tok}"))?;
+        headers.set("Content-Type", "application/json")?;
+        let mut init = RequestInit::new();
+        init.with_method(Method::Post)
+            .with_headers(headers)
+            .with_body(Some(JsValue::from_str(&payload.to_string())));
+        let req = Request::new_with_init(&url, &init)?;
+        let mut resp = Fetch::Request(req).send().await?;
+        let status = resp.status_code();
+        if !(200..300).contains(&status) {
+            let body: String = resp
+                .text()
+                .await
+                .unwrap_or_default()
+                .chars()
+                .take(300)
+                .collect();
+            return Err(Error::from(format!(
+                "Cloudflare Email API HTTP {status}: {body}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Dispatch an outbound email via either the built-in `[[send_email]]` binding
+/// (`cloudflare_email`) or a tenant's BYO Cloudflare API credentials (`cloudflare_api`).
+pub async fn send_via_email_account(
+    env: &Env,
+    provider: Option<&str>,
+    acct_cfg: &serde_json::Value,
+    secret_encrypted: Option<&str>,
+    outbound: &OutboundEmail,
+) -> Result<()> {
+    match provider.unwrap_or("cloudflare_email") {
+        "cloudflare_api" => {
+            let account_id = acct_cfg
+                .get("accountId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let enc = secret_encrypted
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    Error::from("Cloudflare Email API account has no stored API token")
+                })?;
+            let token = decrypt_secret(env, enc).await?;
+            CloudflareApiEmailTransport::new(account_id, token)
+                .send(outbound)
+                .await
+        }
+        _ => CloudflareEmailTransport::new(env).send(outbound).await,
     }
 }
 
