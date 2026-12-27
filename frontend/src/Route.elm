@@ -17,6 +17,7 @@ type Route
     | Issues
     | Digests
     | Team
+    | Account
     | NotFound
 
 
@@ -31,6 +32,7 @@ parser =
         , Parser.map Issues (s "issues")
         , Parser.map Digests (s "digests")
         , Parser.map Team (s "team")
+        , Parser.map Account (s "account")
         ]
 
 
@@ -62,6 +64,9 @@ toPath route =
 
         Team ->
             "/team"
+
+        Account ->
+            "/account"
 
         NotFound ->
             "/"
@@ -95,6 +100,9 @@ title route =
 
         Team ->
             "Team"
+
+        Account ->
+            "Account"
 
         NotFound ->
             "Not Found"

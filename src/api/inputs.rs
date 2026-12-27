@@ -5,7 +5,9 @@ use worker::*;
 
 use crate::auth::Principal;
 use crate::crypto::{decrypt_secret, encrypt_secret};
-use crate::db::{js_bool, js_opt_str, row_bool, row_opt_str, row_str};
+use crate::db::{
+    js_bool, js_opt_str, query_param, resolve_admin_org_id, row_bool, row_opt_str, row_str,
+};
 use crate::helpers::{generate_id, json_error, json_response, now_iso};
 use crate::inputs::fetch_input_items;
 use crate::types::HugoGitConfig;
@@ -13,6 +15,8 @@ use crate::types::HugoGitConfig;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct InputWriteBody {
+    #[serde(default)]
+    org_id: Option<String>,
     name: String,
     #[serde(default = "default_kind")]
     kind: String,
@@ -37,6 +41,7 @@ fn row_to_json(row: &serde_json::Value) -> serde_json::Value {
     let has_secret = row_opt_str(row, "secret_encrypted").is_some_and(|s| !s.is_empty());
     serde_json::json!({
         "id": row_str(row, "id"),
+        "orgId": row_str(row, "org_id"),
         "name": row_str(row, "name"),
         "kind": row_str(row, "kind"),
         "config": config,
@@ -49,16 +54,20 @@ fn row_to_json(row: &serde_json::Value) -> serde_json::Value {
     })
 }
 
-pub async fn list(db: &D1Database, principal: &Principal) -> Result<Response> {
+pub async fn list(req: &Request, db: &D1Database, principal: &Principal) -> Result<Response> {
+    let org_filter = query_param(req, "orgId");
     let rows = db
-        .prepare("SELECT * FROM inputs WHERE tenant_id = ? ORDER BY name ASC")
-        .bind(&[principal.tenant_id.as_str().into()])?
+        .prepare("SELECT * FROM inputs ORDER BY name ASC")
         .all()
         .await?
         .results::<serde_json::Value>()?;
     let items: Vec<serde_json::Value> = rows
         .iter()
-        .filter(|r| principal.can_read_input(&row_str(r, "id")))
+        .filter(|r| {
+            let oid = row_str(r, "org_id");
+            org_filter.as_deref().is_none_or(|f| f == oid)
+                && principal.can_read_input(&row_str(r, "id"), &oid)
+        })
         .map(row_to_json)
         .collect();
     json_response(&serde_json::json!({ "inputs": items }), 200)
@@ -70,13 +79,17 @@ pub async fn create(
     db: &D1Database,
     principal: &Principal,
 ) -> Result<Response> {
-    if let Err(e) = principal.require_admin() {
-        return e.into_response();
-    }
     let body: InputWriteBody = match req.json().await {
         Ok(b) => b,
         Err(e) => return json_error("invalid_body", &format!("Invalid feed: {e}"), 400),
     };
+    let org_id = match resolve_admin_org_id(principal, body.org_id.as_deref()) {
+        Ok(id) => id,
+        Err(msg) => return json_error("invalid_org", msg, 400),
+    };
+    if let Err(e) = principal.require_org_admin(&org_id) {
+        return e.into_response();
+    }
     if body.name.trim().is_empty() {
         return json_error("invalid_body", "Feed name is required.", 400);
     }
@@ -99,12 +112,12 @@ pub async fn create(
     };
 
     db.prepare(
-        "INSERT INTO inputs (id, tenant_id, name, kind, config_json, secret_encrypted, enabled, last_checked_at, last_status, created_at, updated_at) \
+        "INSERT INTO inputs (id, org_id, name, kind, config_json, secret_encrypted, enabled, last_checked_at, last_status, created_at, updated_at) \
          VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
     )
     .bind(&[
         id.clone().into(),
-        principal.tenant_id.as_str().into(),
+        org_id.as_str().into(),
         body.name.trim().into(),
         body.kind.into(),
         config_json.into(),
@@ -117,8 +130,8 @@ pub async fn create(
     .await?;
 
     let row = db
-        .prepare("SELECT * FROM inputs WHERE id = ? AND tenant_id = ?")
-        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
+        .prepare("SELECT * FROM inputs WHERE id = ?")
+        .bind(&[id.into()])?
         .first::<serde_json::Value>(None)
         .await?
         .ok_or_else(|| Error::from("Created input not found"))?;
@@ -132,17 +145,18 @@ pub async fn update(
     principal: &Principal,
     id: &str,
 ) -> Result<Response> {
-    if let Err(e) = principal.require_admin() {
-        return e.into_response();
-    }
     let existing = db
-        .prepare("SELECT secret_encrypted FROM inputs WHERE id = ? AND tenant_id = ?")
-        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
+        .prepare("SELECT org_id, secret_encrypted FROM inputs WHERE id = ?")
+        .bind(&[id.into()])?
         .first::<serde_json::Value>(None)
         .await?;
     let Some(existing) = existing else {
         return json_error("not_found", "Feed not found.", 404);
     };
+    let org_id = row_str(&existing, "org_id");
+    if let Err(e) = principal.require_org_admin(&org_id) {
+        return e.into_response();
+    }
 
     let body: InputWriteBody = match req.json().await {
         Ok(b) => b,
@@ -162,7 +176,7 @@ pub async fn update(
     let now = now_iso();
 
     db.prepare(
-        "UPDATE inputs SET name = ?, kind = ?, config_json = ?, secret_encrypted = ?, enabled = ?, updated_at = ? WHERE id = ? AND tenant_id = ?",
+        "UPDATE inputs SET name = ?, kind = ?, config_json = ?, secret_encrypted = ?, enabled = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&[
         body.name.trim().into(),
@@ -172,14 +186,13 @@ pub async fn update(
         js_bool(body.enabled),
         now.into(),
         id.into(),
-        principal.tenant_id.as_str().into(),
     ])?
     .run()
     .await?;
 
     let row = db
-        .prepare("SELECT * FROM inputs WHERE id = ? AND tenant_id = ?")
-        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
+        .prepare("SELECT * FROM inputs WHERE id = ?")
+        .bind(&[id.into()])?
         .first::<serde_json::Value>(None)
         .await?
         .ok_or_else(|| Error::from("Updated input not found"))?;
@@ -187,11 +200,19 @@ pub async fn update(
 }
 
 pub async fn delete(db: &D1Database, principal: &Principal, id: &str) -> Result<Response> {
-    if let Err(e) = principal.require_admin() {
+    let existing = db
+        .prepare("SELECT org_id FROM inputs WHERE id = ?")
+        .bind(&[id.into()])?
+        .first::<serde_json::Value>(None)
+        .await?;
+    let Some(existing) = existing else {
+        return json_error("not_found", "Feed not found.", 404);
+    };
+    if let Err(e) = principal.require_org_admin(&row_str(&existing, "org_id")) {
         return e.into_response();
     }
-    db.prepare("DELETE FROM inputs WHERE id = ? AND tenant_id = ?")
-        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
+    db.prepare("DELETE FROM inputs WHERE id = ?")
+        .bind(&[id.into()])?
         .run()
         .await?;
     json_response(&serde_json::json!({ "ok": true }), 200)
@@ -203,17 +224,17 @@ pub async fn test_input(
     principal: &Principal,
     id: &str,
 ) -> Result<Response> {
-    if let Err(e) = principal.require_input_read(id) {
-        return e.into_response();
-    }
     let row = db
-        .prepare("SELECT * FROM inputs WHERE id = ? AND tenant_id = ?")
-        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
+        .prepare("SELECT * FROM inputs WHERE id = ?")
+        .bind(&[id.into()])?
         .first::<serde_json::Value>(None)
         .await?;
     let Some(row) = row else {
         return json_error("not_found", "Feed not found.", 404);
     };
+    if let Err(e) = principal.require_input_read(id, &row_str(&row, "org_id")) {
+        return e.into_response();
+    }
 
     let kind = row_str(&row, "kind");
     let config_json = row_str(&row, "config_json");

@@ -1,8 +1,10 @@
 module Api exposing
     ( createAccount
+    , createBillingOrder
     , createDigest
     , createInput
     , createIssue
+    , createOrg
     , createOutput
     , createSubscriber
     , deleteAccount
@@ -18,6 +20,7 @@ module Api exposing
     , getDigests
     , getInputs
     , getIssues
+    , getOrgBilling
     , getOutputs
     , getSubscribers
     , getUsers
@@ -52,6 +55,8 @@ import Types
         , InputSource
         , Issue
         , ListBranding
+        , Org
+        , OrgBilling
         , OutputChannel
         , Permissions
         , SenderAccount
@@ -165,6 +170,49 @@ logout toMsg =
         { method = "POST"
         , url = "/auth/logout"
         , body = Http.emptyBody
+        , toMsg = toMsg
+        }
+
+
+createOrg : { name : String, currency : String } -> (Result Http.Error Org -> msg) -> Cmd msg
+createOrg payload toMsg =
+    mutateJson
+        { method = "POST"
+        , url = "/api/orgs"
+        , body =
+            Http.jsonBody
+                (E.object
+                    [ ( "name", E.string payload.name )
+                    , ( "currency", E.string payload.currency )
+                    ]
+                )
+        , decoder = D.field "org" Types.orgDecoder
+        , toMsg = toMsg
+        }
+
+
+getOrgBilling : String -> (Result Http.Error OrgBilling -> msg) -> Cmd msg
+getOrgBilling orgId toMsg =
+    getJson ("/api/orgs/" ++ Url.percentEncode orgId ++ "/billing") Types.orgBillingDecoder toMsg
+
+
+createBillingOrder :
+    String
+    -> { credits : Int, currency : String }
+    -> (Result Http.Error String -> msg)
+    -> Cmd msg
+createBillingOrder orgId payload toMsg =
+    mutateJson
+        { method = "POST"
+        , url = "/api/orgs/" ++ Url.percentEncode orgId ++ "/billing/order"
+        , body =
+            Http.jsonBody
+                (E.object
+                    [ ( "credits", E.int payload.credits )
+                    , ( "currency", E.string payload.currency )
+                    ]
+                )
+        , decoder = D.field "orderId" D.string
         , toMsg = toMsg
         }
 
@@ -617,7 +665,9 @@ updateUserPermissions userId perms toMsg =
         , body =
             Http.jsonBody
                 (E.object
-                    [ ( "inputReadIds", E.list E.string perms.inputReadIds )
+                    [ ( "orgAdminIds", E.list E.string perms.orgAdminIds )
+                    , ( "orgBillingIds", E.list E.string perms.orgBillingIds )
+                    , ( "inputReadIds", E.list E.string perms.inputReadIds )
                     , ( "outputDraftIds", E.list E.string perms.outputDraftIds )
                     , ( "outputPublishIds", E.list E.string perms.outputPublishIds )
                     , ( "subscriberManageIds", E.list E.string perms.subscriberManageIds )

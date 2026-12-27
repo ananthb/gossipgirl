@@ -6,7 +6,10 @@ module Types exposing
     , InputSource
     , Issue
     , ListBranding
+    , Org
+    , OrgBilling
     , OutputChannel
+    , PaymentRecord
     , Permissions
     , SenderAccount
     , Stats
@@ -25,7 +28,10 @@ module Types exposing
     , fetchedItemDecoder
     , inputSourceDecoder
     , issueDecoder
+    , orgBillingDecoder
+    , orgDecoder
     , outputChannelDecoder
+    , paymentRecordDecoder
     , permissionsDecoder
     , senderAccountDecoder
     , subscriberDecoder
@@ -39,12 +45,50 @@ module Types exposing
 import Json.Decode as D exposing (Decoder)
 
 
+type alias Org =
+    { id : String
+    , name : String
+    , slug : String
+    , currency : String
+    , creditsBalance : Int
+    , billingExempt : Bool
+    , canAdmin : Bool
+    , canBilling : Bool
+    }
+
+
+type alias PaymentRecord =
+    { id : String
+    , paymentId : String
+    , orderId : String
+    , amount : Int
+    , credits : Int
+    , currency : String
+    , status : String
+    , createdAt : String
+    }
+
+
+type alias OrgBilling =
+    { orgId : String
+    , name : String
+    , currency : String
+    , creditsBalance : Int
+    , billingExempt : Bool
+    , billingEnabled : Bool
+    , razorpayKeyId : Maybe String
+    , payments : List PaymentRecord
+    }
+
+
 type alias Bootstrap =
     { appName : String
     , authenticated : Bool
     , devMode : Bool
     , whatsappEnabled : Bool
+    , billingEnabled : Bool
     , loginUrl : String
+    , orgs : List Org
     , user : Maybe User
     , permissions : Permissions
     , stats : Stats
@@ -60,7 +104,9 @@ type alias User =
 
 
 type alias Permissions =
-    { inputReadIds : List String
+    { orgAdminIds : List String
+    , orgBillingIds : List String
+    , inputReadIds : List String
     , outputDraftIds : List String
     , outputPublishIds : List String
     , subscriberManageIds : List String
@@ -209,7 +255,9 @@ type alias TeamUser =
 
 emptyPermissions : Permissions
 emptyPermissions =
-    { inputReadIds = []
+    { orgAdminIds = []
+    , orgBillingIds = []
+    , inputReadIds = []
     , outputDraftIds = []
     , outputPublishIds = []
     , subscriberManageIds = []
@@ -306,6 +354,45 @@ andMap =
 -- DECODERS
 
 
+orgDecoder : Decoder Org
+orgDecoder =
+    D.succeed Org
+        |> andMap (D.field "id" D.string)
+        |> andMap (optFieldEither "name" "name" D.string "")
+        |> andMap (optFieldEither "slug" "slug" D.string "")
+        |> andMap (optFieldEither "currency" "currency" D.string "USD")
+        |> andMap (optFieldEither "creditsBalance" "credits_balance" D.int 0)
+        |> andMap (optFieldEither "billingExempt" "billing_exempt" D.bool False)
+        |> andMap (optFieldEither "canAdmin" "can_admin" D.bool False)
+        |> andMap (optFieldEither "canBilling" "can_billing" D.bool False)
+
+
+paymentRecordDecoder : Decoder PaymentRecord
+paymentRecordDecoder =
+    D.succeed PaymentRecord
+        |> andMap (D.field "id" D.string)
+        |> andMap (optFieldEither "razorpay_payment_id" "razorpayPaymentId" D.string "")
+        |> andMap (optFieldEither "razorpay_order_id" "razorpayOrderId" D.string "")
+        |> andMap (optFieldEither "amount" "amount" D.int 0)
+        |> andMap (optFieldEither "credits" "credits" D.int 0)
+        |> andMap (optFieldEither "currency" "currency" D.string "USD")
+        |> andMap (optFieldEither "status" "status" D.string "")
+        |> andMap (optFieldEither "created_at" "createdAt" D.string "")
+
+
+orgBillingDecoder : Decoder OrgBilling
+orgBillingDecoder =
+    D.succeed OrgBilling
+        |> andMap (D.field "orgId" D.string)
+        |> andMap (optFieldEither "name" "name" D.string "")
+        |> andMap (optFieldEither "currency" "currency" D.string "USD")
+        |> andMap (optFieldEither "creditsBalance" "credits_balance" D.int 0)
+        |> andMap (optFieldEither "billingExempt" "billing_exempt" D.bool False)
+        |> andMap (optFieldEither "billingEnabled" "billing_enabled" D.bool False)
+        |> andMap (maybeFieldEither "razorpayKeyId" "razorpay_key_id" D.string)
+        |> andMap (optFieldEither "payments" "payments" (D.list paymentRecordDecoder) [])
+
+
 bootstrapDecoder : Decoder Bootstrap
 bootstrapDecoder =
     D.succeed Bootstrap
@@ -313,7 +400,9 @@ bootstrapDecoder =
         |> andMap (optFieldEither "authenticated" "authenticated" D.bool False)
         |> andMap (optFieldEither "devMode" "dev_mode" D.bool False)
         |> andMap (optFieldEither "whatsappEnabled" "whatsapp_enabled" D.bool False)
+        |> andMap (optFieldEither "billingEnabled" "billing_enabled" D.bool False)
         |> andMap (optFieldEither "loginUrl" "login_url" D.string "/auth/login")
+        |> andMap (optFieldEither "orgs" "orgs" (D.list orgDecoder) [])
         |> andMap (maybeFieldEither "user" "user" userDecoder)
         |> andMap (optFieldEither "permissions" "permissions" permissionsDecoder emptyPermissions)
         |> andMap (optFieldEither "stats" "stats" statsDecoder { inputs = 0, outputs = 0, subscribers = 0, issues = 0, digests = 0 })
@@ -340,6 +429,8 @@ userDecoder =
 permissionsDecoder : Decoder Permissions
 permissionsDecoder =
     D.succeed Permissions
+        |> andMap (optFieldEither "orgAdminIds" "org_admin_ids" (D.list D.string) [])
+        |> andMap (optFieldEither "orgBillingIds" "org_billing_ids" (D.list D.string) [])
         |> andMap (optFieldEither "inputReadIds" "input_read_ids" (D.list D.string) [])
         |> andMap (optFieldEither "outputDraftIds" "output_draft_ids" (D.list D.string) [])
         |> andMap (optFieldEither "outputPublishIds" "output_publish_ids" (D.list D.string) [])

@@ -1,4 +1,4 @@
-//! D1-backed hashed sessions and CSRF request-header guard.
+//! D1-backed hashed sessions, global principal resolution, and CSRF guard.
 
 use worker::*;
 
@@ -7,7 +7,7 @@ use crate::db::{js_i64, row_bool, row_i64, row_opt_str, row_str};
 use crate::helpers::{
     generate_id, generate_token, json_error, now_epoch_secs, now_iso, sha256_hex, slugify,
 };
-use crate::types::{User, UserPermissions, UserRole};
+use crate::types::{Org, User, UserPermissions};
 
 pub const SESSION_COOKIE_NAME: &str = "gg_session";
 pub const CSRF_HEADER_NAME: &str = "X-GossipGirl-Request";
@@ -95,21 +95,21 @@ pub fn clear_session_cookie(req: &Request) -> String {
     format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly{secure}; SameSite=Lax; Max-Age=0")
 }
 
-/// Return the primary workspace tenant ID, creating a default workspace if none exists yet.
-pub async fn ensure_default_tenant(db: &D1Database, name_hint: &str) -> Result<String> {
+/// Ensure at least one org exists (used when bootstrapping an empty deployment).
+pub async fn ensure_default_org(db: &D1Database, name_hint: &str) -> Result<String> {
     if let Some(row) = db
-        .prepare("SELECT id FROM tenants ORDER BY created_at ASC LIMIT 1")
+        .prepare("SELECT id FROM orgs ORDER BY created_at ASC LIMIT 1")
         .first::<serde_json::Value>(None)
         .await?
     {
-        let tid = row_str(&row, "id");
-        if !tid.is_empty() {
-            return Ok(tid);
+        let id = row_str(&row, "id");
+        if !id.is_empty() {
+            return Ok(id);
         }
     }
     let id = generate_id();
     let name = if name_hint.trim().is_empty() {
-        "Default Workspace"
+        "Default Org"
     } else {
         name_hint.trim()
     };
@@ -117,8 +117,8 @@ pub async fn ensure_default_tenant(db: &D1Database, name_hint: &str) -> Result<S
     let slug = format!("{}-{short}", slugify(name));
     let now = now_iso();
     db.prepare(
-        "INSERT INTO tenants (id, name, slug, plan, credits, created_at, updated_at)
-         VALUES (?, ?, ?, 'free', 0, ?, ?)",
+        "INSERT INTO orgs (id, name, slug, currency, credits_balance, billing_exempt, created_at, updated_at)
+         VALUES (?, ?, ?, 'USD', 0, 0, ?, ?)",
     )
     .bind(&[
         id.as_str().into(),
@@ -132,19 +132,32 @@ pub async fn ensure_default_tenant(db: &D1Database, name_hint: &str) -> Result<S
     Ok(id)
 }
 
-/// Load a user's explicit input/output grants within their workspace from D1.
-pub async fn load_user_permissions(
-    db: &D1Database,
-    tenant_id: &str,
-    user_id: &str,
-) -> Result<UserPermissions> {
+/// Load a user's unified grants across orgs, inputs, and outputs.
+pub async fn load_user_permissions(db: &D1Database, user_id: &str) -> Result<UserPermissions> {
+    let org_rows = db
+        .prepare("SELECT org_id, can_admin, can_billing FROM org_permissions WHERE user_id = ?")
+        .bind(&[user_id.into()])?
+        .all()
+        .await?
+        .results::<serde_json::Value>()?;
+    let mut org_admin_ids = Vec::new();
+    let mut org_billing_ids = Vec::new();
+    for row in &org_rows {
+        let oid = row_str(row, "org_id");
+        if oid.is_empty() {
+            continue;
+        }
+        if row_bool(row, "can_admin") {
+            org_admin_ids.push(oid.clone());
+        }
+        if row_bool(row, "can_billing") {
+            org_billing_ids.push(oid);
+        }
+    }
+
     let input_rows = db
-        .prepare(
-            "SELECT p.input_id FROM input_permissions p
-             JOIN inputs i ON i.id = p.input_id
-             WHERE p.user_id = ? AND i.tenant_id = ? AND p.can_read = 1",
-        )
-        .bind(&[user_id.into(), tenant_id.into()])?
+        .prepare("SELECT input_id FROM input_permissions WHERE user_id = ? AND can_read = 1")
+        .bind(&[user_id.into()])?
         .all()
         .await?
         .results::<serde_json::Value>()?;
@@ -156,12 +169,10 @@ pub async fn load_user_permissions(
 
     let output_rows = db
         .prepare(
-            "SELECT p.output_id, p.can_draft, p.can_publish, p.can_manage_subscribers
-             FROM output_permissions p
-             JOIN outputs o ON o.id = p.output_id
-             WHERE p.user_id = ? AND o.tenant_id = ?",
+            "SELECT output_id, can_draft, can_publish, can_manage_subscribers
+             FROM output_permissions WHERE user_id = ?",
         )
-        .bind(&[user_id.into(), tenant_id.into()])?
+        .bind(&[user_id.into()])?
         .all()
         .await?
         .results::<serde_json::Value>()?;
@@ -186,6 +197,8 @@ pub async fn load_user_permissions(
     }
 
     Ok(UserPermissions {
+        org_admin_ids,
+        org_billing_ids,
         input_read_ids,
         output_draft_ids,
         output_publish_ids,
@@ -193,7 +206,54 @@ pub async fn load_user_permissions(
     })
 }
 
-/// Resolve the authenticated principal from the session cookie.
+/// Load every org a user has any access to (via org grants, input grants, or output grants).
+pub async fn load_user_orgs(db: &D1Database, user_id: &str) -> Result<Vec<Org>> {
+    let rows = db
+        .prepare(
+            "SELECT o.id, o.name, o.slug, o.currency, o.credits_balance, o.billing_exempt,
+                    COALESCE(op.can_admin, 0) AS can_admin,
+                    COALESCE(op.can_billing, 0) AS can_billing
+             FROM orgs o
+             LEFT JOIN org_permissions op ON op.org_id = o.id AND op.user_id = ?1
+             WHERE op.user_id IS NOT NULL
+                OR EXISTS (
+                    SELECT 1 FROM input_permissions ip
+                    JOIN inputs i ON i.id = ip.input_id
+                    WHERE ip.user_id = ?1 AND ip.can_read = 1 AND i.org_id = o.id
+                )
+                OR EXISTS (
+                    SELECT 1 FROM output_permissions outp
+                    JOIN outputs out ON out.id = outp.output_id
+                    WHERE outp.user_id = ?1
+                      AND (outp.can_draft = 1 OR outp.can_publish = 1 OR outp.can_manage_subscribers = 1)
+                      AND out.org_id = o.id
+                )
+             ORDER BY o.name ASC",
+        )
+        .bind(&[user_id.into()])?
+        .all()
+        .await?
+        .results::<serde_json::Value>()?;
+
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let can_admin = row_bool(r, "can_admin");
+            Org {
+                id: row_str(r, "id"),
+                name: row_str(r, "name"),
+                slug: row_str(r, "slug"),
+                currency: row_str(r, "currency"),
+                credits_balance: row_i64(r, "credits_balance"),
+                billing_exempt: row_bool(r, "billing_exempt"),
+                can_admin,
+                can_billing: can_admin || row_bool(r, "can_billing"),
+            }
+        })
+        .collect())
+}
+
+/// Resolve the authenticated global principal from the session cookie.
 pub async fn resolve_principal(req: &Request, db: &D1Database) -> Option<Principal> {
     let raw_token = get_cookie(req, SESSION_COOKIE_NAME)?;
     let token_hash = sha256_hex(&raw_token);
@@ -202,7 +262,7 @@ pub async fn resolve_principal(req: &Request, db: &D1Database) -> Option<Princip
     let row = db
         .prepare(
             "SELECT s.expires_at,
-                    u.id, u.tenant_id, u.oidc_sub, u.email, u.name, u.role, u.created_at, u.updated_at
+                    u.id, u.oidc_sub, u.email, u.name, u.created_at, u.updated_at
              FROM sessions s
              JOIN users u ON u.id = s.user_id
              WHERE s.token_hash = ?",
@@ -223,22 +283,20 @@ pub async fn resolve_principal(req: &Request, db: &D1Database) -> Option<Princip
         return None;
     }
 
-    let tenant_id = row_str(&row, "tenant_id");
     let user = User {
         id: row_str(&row, "id"),
-        tenant_id: tenant_id.clone(),
         oidc_sub: row_opt_str(&row, "oidc_sub"),
         email: row_str(&row, "email"),
         name: row_opt_str(&row, "name"),
-        role: UserRole::from_db(&row_str(&row, "role")),
         created_at: row_str(&row, "created_at"),
         updated_at: row_str(&row, "updated_at"),
     };
 
-    let permissions = load_user_permissions(db, &tenant_id, &user.id).await.ok()?;
+    let permissions = load_user_permissions(db, &user.id).await.ok()?;
+    let orgs = load_user_orgs(db, &user.id).await.ok()?;
     Some(Principal {
         user,
-        tenant_id,
+        orgs,
         permissions,
     })
 }

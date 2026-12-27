@@ -18,7 +18,7 @@ use crate::helpers::{
     env_opt, generate_id, generate_token, is_dev_mode, json_error, json_response, normalize_email,
     now_epoch_secs, now_iso, public_base_url, read_secret,
 };
-use crate::types::{UserPermissions, UserRole};
+use crate::types::UserPermissions;
 
 const OIDC_STATE_TTL_SECS: i64 = 600;
 
@@ -76,6 +76,10 @@ struct IdTokenClaims {
 #[serde(rename_all = "camelCase")]
 pub struct GroupGrantSpec {
     #[serde(default)]
+    pub admin_orgs: Vec<String>,
+    #[serde(default)]
+    pub billing_orgs: Vec<String>,
+    #[serde(default)]
     pub read_inputs: Vec<String>,
     #[serde(default)]
     pub draft_outputs: Vec<String>,
@@ -132,6 +136,7 @@ pub fn groups_are_admin(claims_groups: &[String], admin_groups_csv: &str) -> boo
 pub fn resolve_group_grants(
     grants_json: &str,
     claims_groups: &[String],
+    all_orgs: &[(String, String, String)],
     all_inputs: &[(String, String)],
     all_outputs: &[(String, String, String)],
 ) -> Result<UserPermissions> {
@@ -159,6 +164,27 @@ pub fn resolve_group_grants(
         return Ok(perms);
     }
 
+    let matches_triplet = |patterns: &[String], id: &str, slug: &str, name: &str| -> bool {
+        patterns
+            .iter()
+            .any(|p| p.trim() == "*" || p == id || p == slug || p == name)
+    };
+
+    for (id, slug, name) in all_orgs {
+        if matched_specs
+            .iter()
+            .any(|spec| matches_triplet(&spec.admin_orgs, id, slug, name))
+        {
+            perms.org_admin_ids.push(id.clone());
+        }
+        if matched_specs
+            .iter()
+            .any(|spec| matches_triplet(&spec.billing_orgs, id, slug, name))
+        {
+            perms.org_billing_ids.push(id.clone());
+        }
+    }
+
     for (id, name) in all_inputs {
         if matched_specs.iter().any(|spec| {
             spec.read_inputs
@@ -169,28 +195,22 @@ pub fn resolve_group_grants(
         }
     }
 
-    let matches_output = |patterns: &[String], id: &str, slug: &str, name: &str| -> bool {
-        patterns
-            .iter()
-            .any(|p| p.trim() == "*" || p == id || p == slug || p == name)
-    };
-
     for (id, slug, name) in all_outputs {
         if matched_specs
             .iter()
-            .any(|spec| matches_output(&spec.draft_outputs, id, slug, name))
+            .any(|spec| matches_triplet(&spec.draft_outputs, id, slug, name))
         {
             perms.output_draft_ids.push(id.clone());
         }
         if matched_specs
             .iter()
-            .any(|spec| matches_output(&spec.publish_outputs, id, slug, name))
+            .any(|spec| matches_triplet(&spec.publish_outputs, id, slug, name))
         {
             perms.output_publish_ids.push(id.clone());
         }
         if matched_specs
             .iter()
-            .any(|spec| matches_output(&spec.subscriber_manage_outputs, id, slug, name))
+            .any(|spec| matches_triplet(&spec.subscriber_manage_outputs, id, slug, name))
         {
             perms.subscriber_manage_ids.push(id.clone());
         }
@@ -433,9 +453,8 @@ pub async fn handle_callback(req: Request, env: Env) -> Result<Response> {
     let name = claims.name.or(claims.preferred_username);
     let groups = claims.groups.unwrap_or_default();
 
-    let (user_id, tenant_id) =
-        upsert_oidc_user(&env, &db, &claims.sub, &email, name.as_deref(), &groups).await?;
-    apply_group_grants(&env, &db, &tenant_id, &user_id, &groups).await?;
+    let user_id = upsert_oidc_user(&db, &claims.sub, &email, name.as_deref()).await?;
+    apply_group_grants(&env, &db, &user_id, &email, &groups).await?;
     let cookie = create_session(&req, &db, &user_id).await?;
 
     let resp_headers = Headers::new();
@@ -448,100 +467,114 @@ pub async fn handle_callback(req: Request, env: Env) -> Result<Response> {
 }
 
 async fn upsert_oidc_user(
-    env: &Env,
     db: &D1Database,
     sub: &str,
     email: &str,
     name: Option<&str>,
-    groups: &[String],
-) -> Result<(String, String)> {
+) -> Result<String> {
     let now = now_iso();
-    let is_admin = email_is_admin(env, email)
-        || env_opt(env, "OIDC_ADMIN_GROUPS").is_some_and(|raw| groups_are_admin(groups, &raw));
     let existing = db
-        .prepare(
-            "SELECT id, tenant_id, role FROM users WHERE oidc_sub = ? OR email = ? COLLATE NOCASE LIMIT 1",
-        )
+        .prepare("SELECT id FROM users WHERE oidc_sub = ? OR email = ? COLLATE NOCASE LIMIT 1")
         .bind(&[sub.into(), email.into()])?
         .first::<serde_json::Value>(None)
         .await?;
 
     if let Some(row) = existing {
         let id = row_str(&row, "id");
-        let tenant_id = row_str(&row, "tenant_id");
-        let current_role = UserRole::from_db(&row_str(&row, "role"));
-        let next_role = if is_admin && !current_role.is_admin() {
-            UserRole::Admin
-        } else {
-            current_role
-        };
         db.prepare(
-            "UPDATE users SET oidc_sub = ?, email = ?, name = COALESCE(?, name), role = ?, updated_at = ? WHERE id = ?",
+            "UPDATE users SET oidc_sub = ?, email = ?, name = COALESCE(?, name), updated_at = ? WHERE id = ?",
         )
         .bind(&[
             sub.into(),
             email.into(),
             js_opt_str(name),
-            next_role.as_db().into(),
             now.into(),
             id.clone().into(),
         ])?
         .run()
         .await?;
-        return Ok((id, tenant_id));
+        return Ok(id);
     }
 
-    let tenant_id =
-        crate::auth::session::ensure_default_tenant(db, &crate::helpers::app_name(env)).await?;
-    let total_users = count_query(
-        db,
-        "SELECT COUNT(*) AS cnt FROM users WHERE tenant_id = ?",
-        &[tenant_id.as_str().into()],
-    )
-    .await?;
-    let role = if is_admin
-        || (env_opt(env, "OIDC_ADMIN_EMAILS").is_none()
-            && env_opt(env, "OIDC_ADMIN_GROUPS").is_none()
-            && total_users == 0)
-    {
-        UserRole::Admin
-    } else {
-        UserRole::Editor
-    };
     let id = generate_id();
     db.prepare(
-        "INSERT INTO users (id, tenant_id, oidc_sub, email, name, role, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO users (id, oidc_sub, email, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(&[
         id.clone().into(),
-        tenant_id.as_str().into(),
         sub.into(),
         email.into(),
         js_opt_str(name),
-        role.as_db().into(),
         now.clone().into(),
         now.into(),
     ])?
     .run()
     .await?;
-    Ok((id, tenant_id))
+    Ok(id)
 }
 
 async fn apply_group_grants(
     env: &Env,
     db: &D1Database,
-    tenant_id: &str,
     user_id: &str,
+    email: &str,
     claims_groups: &[String],
 ) -> Result<()> {
+    let now = now_iso();
+    let is_bootstrap_admin = email_is_admin(env, email)
+        || env_opt(env, "OIDC_ADMIN_GROUPS")
+            .is_some_and(|raw| groups_are_admin(claims_groups, &raw));
+    let total_users = count_query(db, "SELECT COUNT(*) AS cnt FROM users", &[]).await?;
+    let first_user_bootstrap = env_opt(env, "OIDC_ADMIN_EMAILS").is_none()
+        && env_opt(env, "OIDC_ADMIN_GROUPS").is_none()
+        && total_users <= 1;
+
+    if is_bootstrap_admin || first_user_bootstrap {
+        let _ =
+            crate::auth::session::ensure_default_org(db, &crate::helpers::app_name(env)).await?;
+        let org_rows = db
+            .prepare("SELECT id FROM orgs")
+            .all()
+            .await?
+            .results::<serde_json::Value>()?;
+        for row in &org_rows {
+            let oid = row_str(row, "id");
+            if !oid.is_empty() {
+                db.prepare(
+                    "INSERT INTO org_permissions (user_id, org_id, can_admin, can_billing, created_at, updated_at)
+                     VALUES (?, ?, 1, 1, ?, ?)
+                     ON CONFLICT(user_id, org_id) DO UPDATE SET
+                         can_admin = 1, can_billing = 1, updated_at = excluded.updated_at",
+                )
+                .bind(&[
+                    user_id.into(),
+                    oid.into(),
+                    now.as_str().into(),
+                    now.as_str().into(),
+                ])?
+                .run()
+                .await?;
+            }
+        }
+    }
+
     let Some(grants_json) = env_opt(env, "OIDC_GROUP_GRANTS") else {
         return Ok(());
     };
 
+    let org_rows = db
+        .prepare("SELECT id, slug, name FROM orgs")
+        .all()
+        .await?
+        .results::<serde_json::Value>()?;
+    let all_orgs: Vec<(String, String, String)> = org_rows
+        .iter()
+        .map(|r| (row_str(r, "id"), row_str(r, "slug"), row_str(r, "name")))
+        .filter(|(id, _, _)| !id.is_empty())
+        .collect();
+
     let input_rows = db
-        .prepare("SELECT id, name FROM inputs WHERE tenant_id = ?")
-        .bind(&[tenant_id.into()])?
+        .prepare("SELECT id, name FROM inputs")
         .all()
         .await?
         .results::<serde_json::Value>()?;
@@ -552,8 +585,7 @@ async fn apply_group_grants(
         .collect();
 
     let output_rows = db
-        .prepare("SELECT id, slug, name FROM outputs WHERE tenant_id = ?")
-        .bind(&[tenant_id.into()])?
+        .prepare("SELECT id, slug, name FROM outputs")
         .all()
         .await?
         .results::<serde_json::Value>()?;
@@ -563,7 +595,42 @@ async fn apply_group_grants(
         .filter(|(id, _, _)| !id.is_empty())
         .collect();
 
-    let perms = resolve_group_grants(&grants_json, claims_groups, &all_inputs, &all_outputs)?;
+    let perms = resolve_group_grants(
+        &grants_json,
+        claims_groups,
+        &all_orgs,
+        &all_inputs,
+        &all_outputs,
+    )?;
+
+    let mut org_ids: Vec<String> = perms.org_admin_ids.clone();
+    for oid in &perms.org_billing_ids {
+        if !org_ids.iter().any(|x| x == oid) {
+            org_ids.push(oid.clone());
+        }
+    }
+    for oid in &org_ids {
+        let can_admin = perms.org_admin_ids.iter().any(|x| x == oid);
+        let can_billing = can_admin || perms.org_billing_ids.iter().any(|x| x == oid);
+        db.prepare(
+            "INSERT INTO org_permissions (user_id, org_id, can_admin, can_billing, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(user_id, org_id) DO UPDATE SET
+                 can_admin = MAX(org_permissions.can_admin, excluded.can_admin),
+                 can_billing = MAX(org_permissions.can_billing, excluded.can_billing),
+                 updated_at = excluded.updated_at",
+        )
+        .bind(&[
+            user_id.into(),
+            oid.as_str().into(),
+            js_bool(can_admin),
+            js_bool(can_billing),
+            now.as_str().into(),
+            now.as_str().into(),
+        ])?
+        .run()
+        .await?;
+    }
 
     for input_id in &perms.input_read_ids {
         db.prepare(
@@ -753,11 +820,11 @@ pub async fn handle_dev_login(mut req: Request, env: Env) -> Result<Response> {
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .or_else(|| email.split('@').next().map(str::to_string));
-    let role = body
+    let grant_admin = body
         .get("role")
         .and_then(|v| v.as_str())
-        .map(UserRole::from_db)
-        .unwrap_or(UserRole::Admin);
+        .map(|r| matches!(r, "admin" | "owner"))
+        .unwrap_or(true);
 
     let db = env.d1("DB")?;
     let now = now_iso();
@@ -770,35 +837,27 @@ pub async fn handle_dev_login(mut req: Request, env: Env) -> Result<Response> {
     let user_id = match existing {
         Some(row) => {
             let id = row_str(&row, "id");
-            db.prepare(
-                "UPDATE users SET name = COALESCE(?, name), role = ?, updated_at = ? WHERE id = ?",
-            )
-            .bind(&[
-                js_opt_str(name.as_deref()),
-                role.as_db().into(),
-                now.into(),
-                id.clone().into(),
-            ])?
-            .run()
-            .await?;
+            db.prepare("UPDATE users SET name = COALESCE(?, name), updated_at = ? WHERE id = ?")
+                .bind(&[
+                    js_opt_str(name.as_deref()),
+                    now.as_str().into(),
+                    id.clone().into(),
+                ])?
+                .run()
+                .await?;
             id
         }
         None => {
-            let tenant_id =
-                crate::auth::session::ensure_default_tenant(&db, "Dev Workspace").await?;
             let id = generate_id();
             db.prepare(
-                "INSERT INTO users (id, tenant_id, oidc_sub, email, name, role, created_at, updated_at) \
-                 VALUES (?, ?, NULL, ?, ?, ?, ?, ?)",
+                "INSERT INTO users (id, oidc_sub, email, name, created_at, updated_at) VALUES (?, NULL, ?, ?, ?, ?)",
             )
             .bind(&[
                 id.clone().into(),
-                tenant_id.into(),
                 email.clone().into(),
                 js_opt_str(name.as_deref()),
-                role.as_db().into(),
-                now.clone().into(),
-                now.into(),
+                now.as_str().into(),
+                now.as_str().into(),
             ])?
             .run()
             .await?;
@@ -806,13 +865,29 @@ pub async fn handle_dev_login(mut req: Request, env: Env) -> Result<Response> {
         }
     };
 
+    if grant_admin {
+        let org_id = crate::auth::session::ensure_default_org(&db, "Dev Org").await?;
+        db.prepare(
+            "INSERT INTO org_permissions (user_id, org_id, can_admin, can_billing, created_at, updated_at)
+             VALUES (?, ?, 1, 1, ?, ?)
+             ON CONFLICT(user_id, org_id) DO UPDATE SET can_admin = 1, can_billing = 1, updated_at = excluded.updated_at",
+        )
+        .bind(&[
+            user_id.as_str().into(),
+            org_id.into(),
+            now.as_str().into(),
+            now.as_str().into(),
+        ])?
+        .run()
+        .await?;
+    }
+
     let cookie = create_session(&req, &db, &user_id).await?;
     let mut resp = json_response(
         &serde_json::json!({
             "ok": true,
             "userId": user_id,
             "email": email,
-            "role": role.as_db(),
         }),
         200,
     )?;
@@ -895,18 +970,30 @@ mod tests {
             }
         }"#;
 
+        let orgs = vec![("org-1".to_string(), "lila".to_string(), "Lila".to_string())];
         // Single group matching by slug/id even when display names collide
-        let p_writer =
-            resolve_group_grants(grants_json, &["writers".to_string()], &inputs, &outputs).unwrap();
+        let p_writer = resolve_group_grants(
+            grants_json,
+            &["writers".to_string()],
+            &orgs,
+            &inputs,
+            &outputs,
+        )
+        .unwrap();
         assert_eq!(p_writer.input_read_ids, vec!["in-1"]);
         assert_eq!(p_writer.output_draft_ids, vec!["out-1"]);
         assert_eq!(p_writer.subscriber_manage_ids, vec!["out-1"]);
         assert!(p_writer.output_publish_ids.is_empty());
 
         // Single group with wildcard
-        let p_pub =
-            resolve_group_grants(grants_json, &["Publishers".to_string()], &inputs, &outputs)
-                .unwrap();
+        let p_pub = resolve_group_grants(
+            grants_json,
+            &["Publishers".to_string()],
+            &orgs,
+            &inputs,
+            &outputs,
+        )
+        .unwrap();
         assert_eq!(p_pub.input_read_ids, vec!["in-1", "in-2"]);
         assert!(p_pub.output_draft_ids.is_empty());
         assert_eq!(p_pub.output_publish_ids, vec!["out-2"]);
@@ -915,6 +1002,7 @@ mod tests {
         let p_both = resolve_group_grants(
             grants_json,
             &["writers".to_string(), "publishers".to_string()],
+            &orgs,
             &inputs,
             &outputs,
         )
@@ -924,8 +1012,14 @@ mod tests {
         assert_eq!(p_both.output_publish_ids, vec!["out-2"]);
 
         // Unmatched groups yield empty grants
-        let p_none =
-            resolve_group_grants(grants_json, &["guests".to_string()], &inputs, &outputs).unwrap();
+        let p_none = resolve_group_grants(
+            grants_json,
+            &["guests".to_string()],
+            &orgs,
+            &inputs,
+            &outputs,
+        )
+        .unwrap();
         assert_eq!(p_none, UserPermissions::default());
     }
 

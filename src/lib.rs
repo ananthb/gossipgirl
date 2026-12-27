@@ -67,6 +67,7 @@ fn is_app_route(path: &str) -> bool {
             | "/digests"
             | "/team"
             | "/people"
+            | "/account"
     ) || path.starts_with("/app/")
 }
 
@@ -126,6 +127,10 @@ async fn handle_request(req: Request, env: &Env) -> Result<Response> {
 
     if path.starts_with("/subscription/") {
         return signup::handle_public_subscription(req, env.clone(), path).await;
+    }
+
+    if path == "/webhook/razorpay" || path == "/webhooks/razorpay" {
+        return api::billing::handle_razorpay_webhook(req, env.clone()).await;
     }
 
     #[cfg(feature = "whatsapp")]

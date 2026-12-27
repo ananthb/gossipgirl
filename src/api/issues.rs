@@ -5,8 +5,8 @@ use worker::*;
 
 use crate::auth::Principal;
 use crate::db::{
-    js_opt_str, lists_exist, output_ids, row_i64, row_opt_str, row_str, target_statements,
-    Destinations,
+    count_query, js_opt_str, lists_single_org, output_ids, query_param, row_i64, row_opt_str,
+    row_str, target_statements, Destinations,
 };
 use crate::email::render::{
     markdown_to_html, wrap_html_branded, wrap_text, EmailBranding, EmailFooter,
@@ -67,13 +67,9 @@ const ISSUE_QUERY: &str = "SELECT i.*, \
      FROM issue_variants v WHERE v.issue_id = i.id) AS variants_json \
     FROM issues i";
 
-async fn get_issue(
-    db: &D1Database,
-    tenant_id: &str,
-    id: &str,
-) -> Result<Option<serde_json::Value>> {
-    db.prepare(format!("{ISSUE_QUERY} WHERE i.id = ? AND i.tenant_id = ?"))
-        .bind(&[id.into(), tenant_id.into()])?
+async fn get_issue(db: &D1Database, id: &str) -> Result<Option<serde_json::Value>> {
+    db.prepare(format!("{ISSUE_QUERY} WHERE i.id = ?"))
+        .bind(&[id.into()])?
         .first(None)
         .await
 }
@@ -85,6 +81,7 @@ fn row_to_json(row: &serde_json::Value) -> Result<serde_json::Value> {
     Ok(serde_json::json!({
         "outputIds": output_ids(row)?,
         "id": row_str(row, "id"),
+        "orgId": row_str(row, "org_id"),
         "outputId": row_str(row, "output_id"),
         "digestId": row_opt_str(row, "digest_id"),
         "subject": row_str(row, "subject"),
@@ -103,6 +100,7 @@ fn row_to_json(row: &serde_json::Value) -> Result<serde_json::Value> {
 }
 
 pub async fn list(req: &Request, db: &D1Database, principal: &Principal) -> Result<Response> {
+    let org_filter = query_param(req, "orgId");
     let url = req.url()?;
     let mut filter_output = None;
     let mut filter_status = None;
@@ -115,18 +113,19 @@ pub async fn list(req: &Request, db: &D1Database, principal: &Principal) -> Resu
     }
 
     let rows = db
-        .prepare(format!(
-            "{ISSUE_QUERY} WHERE i.tenant_id = ? ORDER BY i.created_at DESC"
-        ))
-        .bind(&[principal.tenant_id.as_str().into()])?
+        .prepare(format!("{ISSUE_QUERY} ORDER BY i.created_at DESC"))
         .all()
         .await?
         .results::<serde_json::Value>()?;
 
     let mut issues = Vec::new();
     for row in &rows {
+        let org_id = row_str(row, "org_id");
+        if org_filter.as_deref().is_some_and(|f| f != org_id) {
+            continue;
+        }
         let ids = output_ids(row)?;
-        if !ids.iter().all(|id| principal.can_draft_output(id)) {
+        if !ids.iter().all(|id| principal.can_draft_output(id, &org_id)) {
             continue;
         }
         if filter_output
@@ -160,11 +159,12 @@ pub async fn update(
     principal: &Principal,
     id: &str,
 ) -> Result<Response> {
-    let Some(existing) = get_issue(db, &principal.tenant_id, id).await? else {
+    let Some(existing) = get_issue(db, id).await? else {
         return json_error("not_found", "Campaign not found.", 404);
     };
-    for id in output_ids(&existing)? {
-        if let Err(e) = principal.require_output_draft(&id) {
+    let org_id = row_str(&existing, "org_id");
+    for oid in output_ids(&existing)? {
+        if let Err(e) = principal.require_output_draft(&oid, &org_id) {
             return e.into_response();
         }
     }
@@ -188,16 +188,20 @@ async fn save(
     if ids.is_empty() {
         return json_error("invalid_body", "Choose at least one mailing list.", 400);
     }
-    for id in &ids {
-        if let Err(e) = principal.require_output_draft(id) {
+    let Some(org_id) = lists_single_org(db, &ids).await? else {
+        return json_error(
+            "invalid_lists",
+            "All selected lists must exist and belong to the same org.",
+            400,
+        );
+    };
+    for oid in &ids {
+        if let Err(e) = principal.require_output_draft(oid, &org_id) {
             return e.into_response();
         }
     }
     if body.subject.trim().is_empty() {
         return json_error("invalid_body", "Subject is required.", 400);
-    }
-    if !lists_exist(db, &principal.tenant_id, &ids).await? {
-        return json_error("not_found", "Mailing list not found.", 404);
     }
 
     let now = now_iso();
@@ -214,14 +218,14 @@ async fn save(
         id.clone().into(),
     ];
     let statement = if let Some(row) = &existing {
-        bindings.push(principal.tenant_id.as_str().into());
+        bindings.push(org_id.as_str().into());
         bindings.push(row_str(row, "updated_at").into());
-        db.prepare("UPDATE issues SET output_id = ?, subject = ?, body_markdown = ?, body_html = ?, updated_at = ? WHERE id = ? AND tenant_id = ? AND status = 'draft' AND updated_at = ?")
+        db.prepare("UPDATE issues SET output_id = ?, subject = ?, body_markdown = ?, body_html = ?, updated_at = ? WHERE id = ? AND org_id = ? AND status = 'draft' AND updated_at = ?")
     } else {
-        bindings.push(principal.tenant_id.as_str().into());
+        bindings.push(org_id.as_str().into());
         bindings.push(principal.user.id.clone().into());
         bindings.push(now.into());
-        db.prepare("INSERT INTO issues (output_id, subject, body_markdown, body_html, updated_at, id, tenant_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        db.prepare("INSERT INTO issues (output_id, subject, body_markdown, body_html, updated_at, id, org_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
     };
     let mut statements = vec![statement.bind(&bindings)?];
     statements.extend(target_statements(db, "issue_outputs", &id, &ids)?);
@@ -270,7 +274,7 @@ async fn save(
             409,
         );
     }
-    let row = get_issue(db, &principal.tenant_id, &id)
+    let row = get_issue(db, &id)
         .await?
         .ok_or_else(|| Error::from("Campaign not found"))?;
     json_response(
@@ -280,12 +284,13 @@ async fn save(
 }
 
 pub async fn delete(db: &D1Database, principal: &Principal, id: &str) -> Result<Response> {
-    let existing = get_issue(db, &principal.tenant_id, id).await?;
+    let existing = get_issue(db, id).await?;
     let Some(existing) = existing else {
         return json_error("not_found", "Campaign not found.", 404);
     };
+    let org_id = row_str(&existing, "org_id");
     for output in output_ids(&existing)? {
-        if let Err(e) = principal.require_output_draft(&output) {
+        if let Err(e) = principal.require_output_draft(&output, &org_id) {
             return e.into_response();
         }
     }
@@ -298,12 +303,8 @@ pub async fn delete(db: &D1Database, principal: &Principal, id: &str) -> Result<
     }
 
     let result = db
-        .prepare("DELETE FROM issues WHERE id = ? AND tenant_id = ? AND status != 'sending' AND updated_at = ?")
-        .bind(&[
-            id.into(),
-            principal.tenant_id.as_str().into(),
-            row_str(&existing, "updated_at").into(),
-        ])?
+        .prepare("DELETE FROM issues WHERE id = ? AND status != 'sending' AND updated_at = ?")
+        .bind(&[id.into(), row_str(&existing, "updated_at").into()])?
         .run()
         .await?;
     if result.meta()?.and_then(|meta| meta.changes) != Some(1) {
@@ -323,12 +324,13 @@ pub async fn test_send(
     principal: &Principal,
     id: &str,
 ) -> Result<Response> {
-    let issue = get_issue(db, &principal.tenant_id, id).await?;
+    let issue = get_issue(db, id).await?;
     let Some(issue) = issue else {
         return json_error("not_found", "Campaign not found.", 404);
     };
+    let org_id = row_str(&issue, "org_id");
     for output in output_ids(&issue)? {
-        if let Err(e) = principal.require_output_draft(&output) {
+        if let Err(e) = principal.require_output_draft(&output, &org_id) {
             return e.into_response();
         }
     }
@@ -355,10 +357,10 @@ pub async fn test_send(
              FROM outputs o
              LEFT JOIN output_accounts oa ON oa.output_id = o.id AND oa.channel = 'email'
              LEFT JOIN accounts a ON a.id = oa.account_id AND a.enabled = 1
-             WHERE o.id = ? AND o.tenant_id = ?
+             WHERE o.id = ?
              LIMIT 1",
         )
-        .bind(&[output_id.into(), principal.tenant_id.as_str().into()])?
+        .bind(&[output_id.into()])?
         .first::<serde_json::Value>(None)
         .await?
         .ok_or_else(|| Error::from("Subscriber list not found"))?;
@@ -426,12 +428,13 @@ pub async fn publish(
     principal: &Principal,
     id: &str,
 ) -> Result<Response> {
-    let issue = get_issue(db, &principal.tenant_id, id).await?;
+    let issue = get_issue(db, id).await?;
     let Some(issue) = issue else {
         return json_error("not_found", "Campaign not found.", 404);
     };
+    let org_id = row_str(&issue, "org_id");
     for output in output_ids(&issue)? {
-        if let Err(e) = principal.require_output_publish(&output) {
+        if let Err(e) = principal.require_output_publish(&output, &org_id) {
             return e.into_response();
         }
     }
@@ -444,6 +447,34 @@ pub async fn publish(
         );
     }
 
+    let est_recipients = count_query(
+        db,
+        "SELECT COUNT(DISTINCT ep.id) AS cnt
+         FROM issue_outputs target
+         JOIN output_accounts oa ON oa.output_id = target.output_id
+         JOIN accounts a ON a.id = oa.account_id AND a.enabled = 1 AND a.delivery_mode = 'direct'
+         JOIN endpoint_subscriptions es ON es.output_id = target.output_id AND es.status = 'confirmed'
+         JOIN subscriber_endpoints ep ON ep.id = es.endpoint_id AND ep.channel = a.channel AND ep.status = 'active'
+         JOIN subscribers s ON s.id = ep.subscriber_id AND s.status = 'enabled'
+         WHERE target.issue_id = ?",
+        &[id.into()],
+    )
+    .await?;
+    if let Err((needed, available)) =
+        crate::api::billing::check_org_can_publish(env, db, &org_id, est_recipients).await?
+    {
+        return json_response(
+            &serde_json::json!({
+                "error": "insufficient_credits",
+                "message": format!("Insufficient credits: need {needed}, have {available}."),
+                "needed": needed,
+                "available": available,
+                "orgId": org_id,
+            }),
+            402,
+        );
+    }
+
     let Some(queued) =
         enqueue_issue_deliveries(env, db, id, &row_str(&issue, "updated_at")).await?
     else {
@@ -453,7 +484,7 @@ pub async fn publish(
             409,
         );
     };
-    let updated = get_issue(db, &principal.tenant_id, id)
+    let updated = get_issue(db, id)
         .await?
         .ok_or_else(|| Error::from("Issue disappeared"))?;
 

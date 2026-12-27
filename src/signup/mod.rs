@@ -411,7 +411,7 @@ async fn handle_post_signup(req: Request, env: &Env) -> Result<Response> {
             );
         };
         db.prepare(
-            "SELECT id, tenant_id, name, slug, description, from_name, from_email, reply_to, double_optin, branding_json \
+            "SELECT id, org_id, name, slug, description, from_name, from_email, reply_to, double_optin, branding_json \
              FROM outputs WHERE public_signup = 1 AND lower(name) = ?",
         )
         .bind(&[host.into()])?
@@ -421,7 +421,7 @@ async fn handle_post_signup(req: Request, env: &Env) -> Result<Response> {
     } else {
         let placeholders = vec!["?"; parsed.list_ids.len()].join(", ");
         let sql = format!(
-            "SELECT id, tenant_id, name, slug, description, from_name, from_email, reply_to, double_optin, branding_json \
+            "SELECT id, org_id, name, slug, description, from_name, from_email, reply_to, double_optin, branding_json \
              FROM outputs WHERE public_signup = 1 AND id IN ({placeholders})"
         );
         let params: Vec<wasm_bindgen::JsValue> = parsed
@@ -444,13 +444,11 @@ async fn handle_post_signup(req: Request, env: &Env) -> Result<Response> {
         );
     }
 
-    let tenant_id = row_str(&matched_rows[0], "tenant_id");
+    let org_id = row_str(&matched_rows[0], "org_id");
     let now = now_iso();
     let existing_sub = db
-        .prepare(
-            "SELECT id, status FROM subscribers WHERE tenant_id = ? AND email = ? COLLATE NOCASE",
-        )
-        .bind(&[tenant_id.as_str().into(), parsed.email.clone().into()])?
+        .prepare("SELECT id, status FROM subscribers WHERE org_id = ? AND email = ? COLLATE NOCASE")
+        .bind(&[org_id.as_str().into(), parsed.email.clone().into()])?
         .first::<serde_json::Value>(None)
         .await?;
 
@@ -483,12 +481,12 @@ async fn handle_post_signup(req: Request, env: &Env) -> Result<Response> {
         None => {
             let id = generate_id();
             db.prepare(
-                "INSERT INTO subscribers (id, tenant_id, email, name, status, attribs_json, created_at, updated_at) \
+                "INSERT INTO subscribers (id, org_id, email, name, status, attribs_json, created_at, updated_at) \
                  VALUES (?, ?, ?, ?, 'enabled', '{}', ?, ?)",
             )
             .bind(&[
                 id.clone().into(),
-                tenant_id.as_str().into(),
+                org_id.as_str().into(),
                 parsed.email.clone().into(),
                 parsed.name.clone().into(),
                 now.clone().into(),
@@ -826,7 +824,7 @@ async fn handle_manage(
 
     let db = env.d1("DB")?;
     let subscriber = db
-        .prepare("SELECT tenant_id, email, name FROM subscribers WHERE id = ?")
+        .prepare("SELECT org_id, email, name FROM subscribers WHERE id = ?")
         .bind(&[payload.subscriber_id.clone().into()])?
         .first::<serde_json::Value>(None)
         .await?;
@@ -839,16 +837,16 @@ async fn handle_manage(
         );
     };
 
-    let sub_tenant_id = row_str(&subscriber, "tenant_id");
+    let sub_org_id = row_str(&subscriber, "org_id");
     let all_outputs = db
         .prepare(
             "SELECT o.id, o.name, o.description, s.status \
              FROM outputs o \
              LEFT JOIN subscriptions s ON s.output_id = o.id AND s.subscriber_id = ? \
-             WHERE o.tenant_id = ? AND (o.public_signup = 1 OR s.subscriber_id IS NOT NULL) \
+             WHERE o.org_id = ? AND (o.public_signup = 1 OR s.subscriber_id IS NOT NULL) \
              ORDER BY o.name ASC",
         )
-        .bind(&[payload.subscriber_id.clone().into(), sub_tenant_id.into()])?
+        .bind(&[payload.subscriber_id.clone().into(), sub_org_id.into()])?
         .all()
         .await?
         .results::<serde_json::Value>()?;
