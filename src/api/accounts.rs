@@ -5,13 +5,15 @@ use worker::*;
 
 use crate::auth::Principal;
 use crate::crypto::encrypt_secret;
-use crate::db::{js_bool, row_bool, row_opt_str, row_str};
+use crate::db::{js_bool, query_param, resolve_admin_org_id, row_bool, row_opt_str, row_str};
 use crate::helpers::{generate_id, json_error, json_response, normalize_email, now_iso};
 use crate::types::Channel;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AccountWriteBody {
+    #[serde(default)]
+    org_id: Option<String>,
     name: String,
     channel: String,
     #[serde(default)]
@@ -44,6 +46,7 @@ fn row_to_json(row: &serde_json::Value) -> serde_json::Value {
     let has_secret = row_opt_str(row, "secret_encrypted").is_some_and(|s| !s.is_empty());
     serde_json::json!({
         "id": row_str(row, "id"),
+        "orgId": row_str(row, "org_id"),
         "name": row_str(row, "name"),
         "channel": row_str(row, "channel"),
         "provider": row_str(row, "provider"),
@@ -67,14 +70,21 @@ fn default_provider_for(channel: Channel) -> &'static str {
     }
 }
 
-pub async fn list(db: &D1Database, principal: &Principal) -> Result<Response> {
+pub async fn list(req: &Request, db: &D1Database, principal: &Principal) -> Result<Response> {
+    let org_filter = query_param(req, "orgId");
     let rows = db
-        .prepare("SELECT * FROM accounts WHERE tenant_id = ? ORDER BY created_at DESC")
-        .bind(&[principal.tenant_id.as_str().into()])?
+        .prepare("SELECT * FROM accounts ORDER BY created_at DESC")
         .all()
         .await?
         .results::<serde_json::Value>()?;
-    let accounts: Vec<_> = rows.iter().map(row_to_json).collect();
+    let accounts: Vec<_> = rows
+        .iter()
+        .filter(|r| {
+            let oid = row_str(r, "org_id");
+            org_filter.as_deref().is_none_or(|f| f == oid) && principal.can_admin_org(&oid)
+        })
+        .map(row_to_json)
+        .collect();
     json_response(&serde_json::json!({ "accounts": accounts }), 200)
 }
 
@@ -84,9 +94,6 @@ pub async fn create(
     db: &D1Database,
     principal: &Principal,
 ) -> Result<Response> {
-    if let Err(e) = principal.require_admin() {
-        return e.into_response();
-    }
     let body: AccountWriteBody = match req.json().await {
         Ok(b) => b,
         Err(e) => {
@@ -97,6 +104,13 @@ pub async fn create(
             )
         }
     };
+    let org_id = match resolve_admin_org_id(principal, body.org_id.as_deref()) {
+        Ok(id) => id,
+        Err(msg) => return json_error("invalid_org", msg, 400),
+    };
+    if let Err(e) = principal.require_org_admin(&org_id) {
+        return e.into_response();
+    }
     let name = body.name.trim();
     if name.is_empty() {
         return json_error("invalid_body", "Account name is required.", 400);
@@ -243,13 +257,13 @@ pub async fn create(
     };
     db.prepare(
         "INSERT INTO accounts (
-            id, tenant_id, name, channel, provider, delivery_mode, external_id, display_address,
+            id, org_id, name, channel, provider, delivery_mode, external_id, display_address,
             config_json, secret_encrypted, enabled, status, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)",
     )
     .bind(&[
         id.clone().into(),
-        principal.tenant_id.as_str().into(),
+        org_id.as_str().into(),
         name.into(),
         channel.as_db().into(),
         provider.into(),
@@ -266,8 +280,8 @@ pub async fn create(
     .await?;
 
     let row = db
-        .prepare("SELECT * FROM accounts WHERE id = ? AND tenant_id = ?")
-        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
+        .prepare("SELECT * FROM accounts WHERE id = ?")
+        .bind(&[id.into()])?
         .first::<serde_json::Value>(None)
         .await?
         .ok_or_else(|| Error::from("Account disappeared"))?;
@@ -281,17 +295,17 @@ pub async fn update(
     principal: &Principal,
     id: &str,
 ) -> Result<Response> {
-    if let Err(e) = principal.require_admin() {
-        return e.into_response();
-    }
     let existing = db
-        .prepare("SELECT * FROM accounts WHERE id = ? AND tenant_id = ?")
-        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
+        .prepare("SELECT * FROM accounts WHERE id = ?")
+        .bind(&[id.into()])?
         .first::<serde_json::Value>(None)
         .await?;
     let Some(existing) = existing else {
         return json_error("not_found", "Account not found.", 404);
     };
+    if let Err(e) = principal.require_org_admin(&row_str(&existing, "org_id")) {
+        return e.into_response();
+    }
 
     let body: AccountWriteBody = match req.json().await {
         Ok(b) => b,
@@ -350,7 +364,7 @@ pub async fn update(
         "UPDATE accounts
          SET name = ?, external_id = ?, display_address = ?, config_json = ?,
              secret_encrypted = ?, enabled = ?, updated_at = ?
-         WHERE id = ? AND tenant_id = ? AND channel = ?",
+         WHERE id = ? AND channel = ?",
     )
     .bind(&[
         name.into(),
@@ -361,15 +375,14 @@ pub async fn update(
         js_bool(body.enabled),
         now.into(),
         id.into(),
-        principal.tenant_id.as_str().into(),
         channel_str.into(),
     ])?
     .run()
     .await?;
 
     let row = db
-        .prepare("SELECT * FROM accounts WHERE id = ? AND tenant_id = ?")
-        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
+        .prepare("SELECT * FROM accounts WHERE id = ?")
+        .bind(&[id.into()])?
         .first::<serde_json::Value>(None)
         .await?
         .ok_or_else(|| Error::from("Account disappeared"))?;
@@ -377,18 +390,26 @@ pub async fn update(
 }
 
 pub async fn delete(db: &D1Database, principal: &Principal, id: &str) -> Result<Response> {
-    if let Err(e) = principal.require_admin() {
+    let existing = db
+        .prepare("SELECT org_id FROM accounts WHERE id = ?")
+        .bind(&[id.into()])?
+        .first::<serde_json::Value>(None)
+        .await?;
+    let Some(existing) = existing else {
+        return json_error("not_found", "Account not found.", 404);
+    };
+    if let Err(e) = principal.require_org_admin(&row_str(&existing, "org_id")) {
         return e.into_response();
     }
     let result = db
         .prepare(
-            "DELETE FROM accounts WHERE id = ?1 AND tenant_id = ?2
+            "DELETE FROM accounts WHERE id = ?1
              AND NOT EXISTS (
                  SELECT 1 FROM deliveries d JOIN issues i ON i.id = d.issue_id
                  WHERE d.account_id = ?1 AND i.status = 'sending'
              )",
         )
-        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
+        .bind(&[id.into()])?
         .run()
         .await?;
     if result.meta()?.and_then(|m| m.changes) != Some(1) {
@@ -408,16 +429,17 @@ pub async fn set_output_accounts(
     principal: &Principal,
     output_id: &str,
 ) -> Result<Response> {
-    if let Err(e) = principal.require_admin() {
-        return e.into_response();
-    }
     let exists = db
-        .prepare("SELECT id FROM outputs WHERE id = ? AND tenant_id = ?")
-        .bind(&[output_id.into(), principal.tenant_id.as_str().into()])?
+        .prepare("SELECT id, org_id FROM outputs WHERE id = ?")
+        .bind(&[output_id.into()])?
         .first::<serde_json::Value>(None)
         .await?;
-    if exists.is_none() {
+    let Some(exists) = exists else {
         return json_error("not_found", "Subscriber list not found.", 404);
+    };
+    let org_id = row_str(&exists, "org_id");
+    if let Err(e) = principal.require_org_admin(&org_id) {
+        return e.into_response();
     }
     let body: OutputAccountsBody = match req.json().await {
         Ok(b) => b,
@@ -445,13 +467,13 @@ pub async fn set_output_accounts(
         stmts.push(
             db.prepare(
                 "INSERT INTO output_accounts (output_id, account_id, channel, config_json, created_at)
-                 SELECT ?1, id, channel, config_json, ?2 FROM accounts WHERE id = ?3 AND tenant_id = ?4",
+                 SELECT ?1, id, channel, config_json, ?2 FROM accounts WHERE id = ?3 AND org_id = ?4",
             )
             .bind(&[
                 output_id.into(),
                 now.clone().into(),
                 acct_id.as_str().into(),
-                principal.tenant_id.as_str().into(),
+                org_id.as_str().into(),
             ])?,
         );
     }

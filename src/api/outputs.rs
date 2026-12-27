@@ -4,7 +4,10 @@ use serde::Deserialize;
 use worker::*;
 
 use crate::auth::Principal;
-use crate::db::{count_query, js_bool, js_opt_str, row_bool, row_opt_str, row_str};
+use crate::db::{
+    count_query, js_bool, js_opt_str, query_param, resolve_admin_org_id, row_bool, row_opt_str,
+    row_str,
+};
 use crate::helpers::{
     env_opt, generate_id, json_error, json_response, normalize_email, now_iso, slugify,
 };
@@ -12,6 +15,8 @@ use crate::helpers::{
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OutputWriteBody {
+    #[serde(default)]
+    org_id: Option<String>,
     name: String,
     #[serde(default)]
     slug: Option<String>,
@@ -80,6 +85,7 @@ async fn row_to_json(db: &D1Database, row: &serde_json::Value) -> Result<serde_j
 
     Ok(serde_json::json!({
         "id": id,
+        "orgId": row_str(row, "org_id"),
         "name": row_str(row, "name"),
         "slug": row_str(row, "slug"),
         "description": row_str(row, "description"),
@@ -97,19 +103,23 @@ async fn row_to_json(db: &D1Database, row: &serde_json::Value) -> Result<serde_j
     }))
 }
 
-pub async fn list(db: &D1Database, principal: &Principal) -> Result<Response> {
+pub async fn list(req: &Request, db: &D1Database, principal: &Principal) -> Result<Response> {
+    let org_filter = query_param(req, "orgId");
     let rows = db
-        .prepare("SELECT * FROM outputs WHERE tenant_id = ? ORDER BY name ASC")
-        .bind(&[principal.tenant_id.as_str().into()])?
+        .prepare("SELECT * FROM outputs ORDER BY name ASC")
         .all()
         .await?
         .results::<serde_json::Value>()?;
     let mut outputs = Vec::new();
     for row in &rows {
         let id = row_str(row, "id");
-        if principal.can_draft_output(&id) || principal.can_manage_subscribers(&id) {
+        let oid = row_str(row, "org_id");
+        if org_filter.as_deref().is_some_and(|f| f != oid) {
+            continue;
+        }
+        if principal.can_draft_output(&id, &oid) || principal.can_manage_subscribers(&id, &oid) {
             let mut output = row_to_json(db, row).await?;
-            if !principal.can_manage_subscribers(&id) {
+            if !principal.can_manage_subscribers(&id, &oid) {
                 output["subscriberCount"] = serde_json::Value::Null;
             }
             outputs.push(output);
@@ -124,13 +134,17 @@ pub async fn create(
     db: &D1Database,
     principal: &Principal,
 ) -> Result<Response> {
-    if let Err(e) = principal.require_admin() {
-        return e.into_response();
-    }
     let body: OutputWriteBody = match req.json().await {
         Ok(b) => b,
         Err(e) => return json_error("invalid_body", &format!("Invalid mailing list: {e}"), 400),
     };
+    let org_id = match resolve_admin_org_id(principal, body.org_id.as_deref()) {
+        Ok(id) => id,
+        Err(msg) => return json_error("invalid_org", msg, 400),
+    };
+    if let Err(e) = principal.require_org_admin(&org_id) {
+        return e.into_response();
+    }
     let name = body.name.trim();
     if name.is_empty() {
         return json_error("invalid_body", "Mailing list name is required.", 400);
@@ -177,12 +191,12 @@ pub async fn create(
     let now = now_iso();
     let mut stmts = vec![db
         .prepare(
-            "INSERT INTO outputs (id, tenant_id, name, slug, description, from_name, from_email, reply_to, double_optin, public_signup, created_at, updated_at) \
+            "INSERT INTO outputs (id, org_id, name, slug, description, from_name, from_email, reply_to, double_optin, public_signup, created_at, updated_at) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&[
             id.clone().into(),
-            principal.tenant_id.as_str().into(),
+            org_id.as_str().into(),
             name.into(),
             slug.into(),
             body.description.trim().into(),
@@ -204,12 +218,12 @@ pub async fn create(
         .to_string();
         stmts.push(
             db.prepare(
-                "INSERT INTO accounts (id, tenant_id, name, channel, provider, delivery_mode, external_id, display_address, config_json, secret_encrypted, enabled, status, created_at, updated_at)
+                "INSERT INTO accounts (id, org_id, name, channel, provider, delivery_mode, external_id, display_address, config_json, secret_encrypted, enabled, status, created_at, updated_at)
                  VALUES (?, ?, ?, 'email', 'cloudflare_email', 'direct', NULL, ?, ?, NULL, 1, 'active', ?, ?)",
             )
             .bind(&[
                 acct_id.clone().into(),
-                principal.tenant_id.as_str().into(),
+                org_id.as_str().into(),
                 format!("{name} (Email)").into(),
                 from_email.into(),
                 cfg.clone().into(),
@@ -231,13 +245,13 @@ pub async fn create(
                 stmts.push(
                     db.prepare(
                         "INSERT OR IGNORE INTO output_accounts (output_id, account_id, channel, config_json, created_at)
-                         SELECT ?1, id, channel, config_json, ?2 FROM accounts WHERE id = ?3 AND tenant_id = ?4",
+                         SELECT ?1, id, channel, config_json, ?2 FROM accounts WHERE id = ?3 AND org_id = ?4",
                     )
                     .bind(&[
                         id.clone().into(),
                         now.clone().into(),
                         trimmed.into(),
-                        principal.tenant_id.as_str().into(),
+                        org_id.as_str().into(),
                     ])?,
                 );
             }
@@ -246,8 +260,8 @@ pub async fn create(
     db.batch(stmts).await?;
 
     let row = db
-        .prepare("SELECT * FROM outputs WHERE id = ? AND tenant_id = ?")
-        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
+        .prepare("SELECT * FROM outputs WHERE id = ?")
+        .bind(&[id.into()])?
         .first::<serde_json::Value>(None)
         .await?
         .ok_or_else(|| Error::from("Created output not found"))?;
@@ -260,17 +274,17 @@ pub async fn update(
     principal: &Principal,
     id: &str,
 ) -> Result<Response> {
-    if let Err(e) = principal.require_admin() {
-        return e.into_response();
-    }
     let existing = db
-        .prepare("SELECT * FROM outputs WHERE id = ? AND tenant_id = ?")
-        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
+        .prepare("SELECT * FROM outputs WHERE id = ?")
+        .bind(&[id.into()])?
         .first::<serde_json::Value>(None)
         .await?;
     let Some(existing) = existing else {
         return json_error("not_found", "Mailing list not found.", 404);
     };
+    if let Err(e) = principal.require_org_admin(&row_str(&existing, "org_id")) {
+        return e.into_response();
+    }
 
     let body: OutputWriteBody = match req.json().await {
         Ok(b) => b,
@@ -318,7 +332,7 @@ pub async fn update(
 
     let now = now_iso();
     let result = db.prepare(
-        "UPDATE outputs SET name = ?, slug = ?, description = ?, from_name = ?, from_email = ?, reply_to = ?, double_optin = ?, public_signup = ?, updated_at = ? WHERE id = ? AND tenant_id = ?
+        "UPDATE outputs SET name = ?, slug = ?, description = ?, from_name = ?, from_email = ?, reply_to = ?, double_optin = ?, public_signup = ?, updated_at = ? WHERE id = ?
          AND NOT EXISTS (SELECT 1 FROM issue_outputs io JOIN issues i ON i.id = io.issue_id
                          WHERE io.output_id = outputs.id AND i.status = 'sending')",
     )
@@ -333,7 +347,6 @@ pub async fn update(
         js_bool(body.public_signup),
         now.into(),
         id.into(),
-        principal.tenant_id.as_str().into(),
     ])?
     .run()
     .await?;
@@ -346,8 +359,8 @@ pub async fn update(
         );
     }
     let row = db
-        .prepare("SELECT * FROM outputs WHERE id = ? AND tenant_id = ?")
-        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
+        .prepare("SELECT * FROM outputs WHERE id = ?")
+        .bind(&[id.into()])?
         .first::<serde_json::Value>(None)
         .await?
         .ok_or_else(|| Error::from("Updated output not found"))?;
@@ -355,16 +368,24 @@ pub async fn update(
 }
 
 pub async fn delete(db: &D1Database, principal: &Principal, id: &str) -> Result<Response> {
-    if let Err(e) = principal.require_admin() {
+    let existing = db
+        .prepare("SELECT org_id FROM outputs WHERE id = ?")
+        .bind(&[id.into()])?
+        .first::<serde_json::Value>(None)
+        .await?;
+    let Some(existing) = existing else {
+        return json_error("not_found", "Subscriber list not found.", 404);
+    };
+    if let Err(e) = principal.require_org_admin(&row_str(&existing, "org_id")) {
         return e.into_response();
     }
     let result = db
         .prepare(
-            "DELETE FROM outputs WHERE id = ?1 AND tenant_id = ?2
+            "DELETE FROM outputs WHERE id = ?1
          AND NOT EXISTS (SELECT 1 FROM issue_outputs WHERE output_id = ?1)
          AND NOT EXISTS (SELECT 1 FROM digest_outputs WHERE output_id = ?1)",
         )
-        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
+        .bind(&[id.into()])?
         .run()
         .await?;
     if result.meta()?.and_then(|meta| meta.changes) != Some(1) {
@@ -384,7 +405,15 @@ pub async fn update_branding(
     principal: &Principal,
     id: &str,
 ) -> Result<Response> {
-    if let Err(e) = principal.require_admin() {
+    let existing = db
+        .prepare("SELECT org_id FROM outputs WHERE id = ?")
+        .bind(&[id.into()])?
+        .first::<serde_json::Value>(None)
+        .await?;
+    let Some(existing) = existing else {
+        return json_error("not_found", "Subscriber list not found.", 404);
+    };
+    if let Err(e) = principal.require_org_admin(&row_str(&existing, "org_id")) {
         return e.into_response();
     }
     let body: crate::email::render::EmailBranding = match req.json().await {
@@ -400,24 +429,13 @@ pub async fn update_branding(
     };
     let branding_json = serde_json::to_string(&cleaned)
         .map_err(|e| Error::from(format!("branding serialize: {e}")))?;
-    let result = db
-        .prepare(
-            "UPDATE outputs SET branding_json = ?, updated_at = ? WHERE id = ? AND tenant_id = ?",
-        )
-        .bind(&[
-            branding_json.into(),
-            now_iso().into(),
-            id.into(),
-            principal.tenant_id.as_str().into(),
-        ])?
+    db.prepare("UPDATE outputs SET branding_json = ?, updated_at = ? WHERE id = ?")
+        .bind(&[branding_json.into(), now_iso().into(), id.into()])?
         .run()
         .await?;
-    if result.meta()?.and_then(|m| m.changes) != Some(1) {
-        return json_error("not_found", "Subscriber list not found.", 404);
-    }
     let row = db
-        .prepare("SELECT * FROM outputs WHERE id = ? AND tenant_id = ?")
-        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
+        .prepare("SELECT * FROM outputs WHERE id = ?")
+        .bind(&[id.into()])?
         .first::<serde_json::Value>(None)
         .await?
         .ok_or_else(|| Error::from("Subscriber list disappeared"))?;

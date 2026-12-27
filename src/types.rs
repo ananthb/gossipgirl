@@ -2,60 +2,45 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Authenticated team user role within a tenant.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum UserRole {
-    Owner,
-    Admin,
-    Editor,
-    Viewer,
+/// Ownership and billing container (`orgs`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Org {
+    pub id: String,
+    pub name: String,
+    pub slug: String,
+    pub currency: String,
+    pub credits_balance: i64,
+    pub billing_exempt: bool,
+    pub can_admin: bool,
+    pub can_billing: bool,
 }
 
-impl UserRole {
-    pub fn from_db(s: &str) -> Self {
-        match s {
-            "owner" => Self::Owner,
-            "admin" => Self::Admin,
-            "viewer" => Self::Viewer,
-            _ => Self::Editor,
-        }
-    }
-
-    pub fn as_db(self) -> &'static str {
-        match self {
-            Self::Owner => "owner",
-            Self::Admin => "admin",
-            Self::Editor => "editor",
-            Self::Viewer => "viewer",
-        }
-    }
-
-    pub fn is_admin(self) -> bool {
-        matches!(self, Self::Owner | Self::Admin)
-    }
-}
-
-/// Team user account belonging to one workspace (`tenant_id`).
+/// Global authenticated user account.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct User {
     pub id: String,
-    pub tenant_id: String,
     pub oidc_sub: Option<String>,
     pub email: String,
     pub name: Option<String>,
-    pub role: UserRole,
     pub created_at: String,
     pub updated_at: String,
 }
 
-/// Effective RBAC grants for a user.
+/// Effective unified grants for a user across orgs, inputs, and outputs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserPermissions {
+    #[serde(default)]
+    pub org_admin_ids: Vec<String>,
+    #[serde(default)]
+    pub org_billing_ids: Vec<String>,
+    #[serde(default)]
     pub input_read_ids: Vec<String>,
+    #[serde(default)]
     pub output_draft_ids: Vec<String>,
+    #[serde(default)]
     pub output_publish_ids: Vec<String>,
     #[serde(default)]
     pub subscriber_manage_ids: Vec<String>,

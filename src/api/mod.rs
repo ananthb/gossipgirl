@@ -1,11 +1,13 @@
 //! Authenticated REST API router (`/api/*`).
 
 pub mod accounts;
+pub mod billing;
 pub mod digests;
 pub mod import;
 pub mod inputs;
 pub mod issues;
 pub mod media;
+pub mod orgs;
 pub mod outputs;
 pub mod people;
 
@@ -40,9 +42,46 @@ pub async fn handle(req: Request, env: Env, path: &str) -> Result<Response> {
         return json_error("unauthenticated", "Authentication required.", 401);
     };
 
+    if path == "/api/orgs" {
+        return match method {
+            Method::Get => orgs::list(&principal).await,
+            Method::Post => orgs::create(req, &db, &principal).await,
+            _ => json_error("method_not_allowed", "Method not allowed.", 405),
+        };
+    }
+    if let Some(rest) = path.strip_prefix("/api/orgs/") {
+        if let Some(id) = rest.strip_suffix("/billing") {
+            return if method == Method::Get {
+                billing::get_billing(&env, &db, &principal, id).await
+            } else {
+                json_error("method_not_allowed", "Method not allowed.", 405)
+            };
+        }
+        if let Some(id) = rest.strip_suffix("/billing/order") {
+            return if method == Method::Post {
+                billing::create_order(req, &env, &db, &principal, id).await
+            } else {
+                json_error("method_not_allowed", "Method not allowed.", 405)
+            };
+        }
+        if let Some(id) = rest.strip_suffix("/billing/verify") {
+            return if method == Method::Post {
+                billing::verify_payment(req, &env, &db, &principal, id).await
+            } else {
+                json_error("method_not_allowed", "Method not allowed.", 405)
+            };
+        }
+        if !rest.is_empty() && !rest.contains('/') {
+            return match method {
+                Method::Put => orgs::update(req, &db, &principal, rest).await,
+                _ => json_error("method_not_allowed", "Method not allowed.", 405),
+            };
+        }
+    }
+
     if path == "/api/inputs" {
         return match method {
-            Method::Get => inputs::list(&db, &principal).await,
+            Method::Get => inputs::list(&req, &db, &principal).await,
             Method::Post => inputs::create(req, &env, &db, &principal).await,
             _ => json_error("method_not_allowed", "Method not allowed.", 405),
         };
@@ -66,7 +105,7 @@ pub async fn handle(req: Request, env: Env, path: &str) -> Result<Response> {
 
     if path == "/api/accounts" {
         return match method {
-            Method::Get => accounts::list(&db, &principal).await,
+            Method::Get => accounts::list(&req, &db, &principal).await,
             Method::Post => accounts::create(req, &env, &db, &principal).await,
             _ => json_error("method_not_allowed", "Method not allowed.", 405),
         };
@@ -92,7 +131,7 @@ pub async fn handle(req: Request, env: Env, path: &str) -> Result<Response> {
 
     if path == "/api/outputs" {
         return match method {
-            Method::Get => outputs::list(&db, &principal).await,
+            Method::Get => outputs::list(&req, &db, &principal).await,
             Method::Post => outputs::create(req, &env, &db, &principal).await,
             _ => json_error("method_not_allowed", "Method not allowed.", 405),
         };
@@ -154,7 +193,7 @@ pub async fn handle(req: Request, env: Env, path: &str) -> Result<Response> {
 
     if path == "/api/digests" {
         return match method {
-            Method::Get => digests::list(&db, &principal).await,
+            Method::Get => digests::list(&req, &db, &principal).await,
             Method::Post => digests::create(req, &db, &principal).await,
             _ => json_error("method_not_allowed", "Method not allowed.", 405),
         };
@@ -243,9 +282,13 @@ async fn handle_bootstrap(req: &Request, env: &Env) -> Result<Response> {
                 "authenticated": false,
                 "devMode": dev,
                 "whatsappEnabled": cfg!(feature = "whatsapp"),
+                "billingEnabled": billing::billing_enabled(env),
                 "loginUrl": "/auth/login",
+                "orgs": [],
                 "user": serde_json::Value::Null,
                 "permissions": {
+                    "orgAdminIds": [],
+                    "orgBillingIds": [],
                     "inputReadIds": [],
                     "outputDraftIds": [],
                     "outputPublishIds": [],
@@ -265,29 +308,28 @@ async fn handle_bootstrap(req: &Request, env: &Env) -> Result<Response> {
 
     let counts = db.prepare(
         "SELECT
-          (SELECT COUNT(*) FROM inputs i WHERE i.tenant_id = ?3 AND (?1 OR EXISTS (SELECT 1 FROM input_permissions p
-              WHERE p.user_id = ?2 AND p.input_id = i.id AND p.can_read = 1))) AS inputs,
-          (SELECT COUNT(*) FROM outputs o WHERE o.tenant_id = ?3 AND (?1 OR EXISTS (SELECT 1 FROM output_permissions p
-              WHERE p.user_id = ?2 AND p.output_id = o.id
-              AND (p.can_draft OR p.can_publish OR p.can_manage_subscribers)))) AS outputs,
-          (SELECT COUNT(*) FROM subscribers s WHERE s.tenant_id = ?3 AND (?1 OR EXISTS (SELECT 1 FROM endpoint_subscriptions sub
+          (SELECT COUNT(*) FROM inputs i WHERE EXISTS (SELECT 1 FROM org_permissions op WHERE op.user_id = ?1 AND op.org_id = i.org_id AND op.can_admin = 1)
+              OR EXISTS (SELECT 1 FROM input_permissions p WHERE p.user_id = ?1 AND p.input_id = i.id AND p.can_read = 1)) AS inputs,
+          (SELECT COUNT(*) FROM outputs o WHERE EXISTS (SELECT 1 FROM org_permissions op WHERE op.user_id = ?1 AND op.org_id = o.org_id AND op.can_admin = 1)
+              OR EXISTS (SELECT 1 FROM output_permissions p WHERE p.user_id = ?1 AND p.output_id = o.id
+              AND (p.can_draft OR p.can_publish OR p.can_manage_subscribers))) AS outputs,
+          (SELECT COUNT(*) FROM subscribers s WHERE EXISTS (SELECT 1 FROM org_permissions op WHERE op.user_id = ?1 AND op.org_id = s.org_id AND op.can_admin = 1)
+              OR EXISTS (SELECT 1 FROM endpoint_subscriptions sub
               JOIN output_permissions p ON p.output_id = sub.output_id
-              WHERE sub.subscriber_id = s.id AND p.user_id = ?2 AND p.can_manage_subscribers))) AS subscribers,
-          (SELECT COUNT(*) FROM issues i WHERE i.tenant_id = ?3 AND (?1 OR (EXISTS (SELECT 1 FROM issue_outputs io WHERE io.issue_id = i.id) AND NOT EXISTS (SELECT 1 FROM issue_outputs io
+              WHERE sub.subscriber_id = s.id AND p.user_id = ?1 AND p.can_manage_subscribers)) AS subscribers,
+          (SELECT COUNT(*) FROM issues i WHERE EXISTS (SELECT 1 FROM org_permissions op WHERE op.user_id = ?1 AND op.org_id = i.org_id AND op.can_admin = 1)
+              OR (EXISTS (SELECT 1 FROM issue_outputs io WHERE io.issue_id = i.id) AND NOT EXISTS (SELECT 1 FROM issue_outputs io
               WHERE io.issue_id = i.id AND NOT EXISTS (SELECT 1 FROM output_permissions p
-              WHERE p.user_id = ?2 AND p.output_id = io.output_id AND (p.can_draft OR p.can_publish)))))) AS issues,
-          (SELECT COUNT(*) FROM digests d WHERE d.tenant_id = ?3 AND (?1 OR (EXISTS (SELECT 1 FROM digest_outputs dest WHERE dest.digest_id = d.id)
+              WHERE p.user_id = ?1 AND p.output_id = io.output_id AND (p.can_draft OR p.can_publish))))) AS issues,
+          (SELECT COUNT(*) FROM digests d WHERE EXISTS (SELECT 1 FROM org_permissions op WHERE op.user_id = ?1 AND op.org_id = d.org_id AND op.can_admin = 1)
+              OR (EXISTS (SELECT 1 FROM digest_outputs dest WHERE dest.digest_id = d.id)
          AND NOT EXISTS (SELECT 1 FROM json_each(d.input_ids_json) feed WHERE NOT EXISTS (
-             SELECT 1 FROM input_permissions p WHERE p.user_id = ?2 AND p.input_id = feed.value AND p.can_read))
+             SELECT 1 FROM input_permissions p WHERE p.user_id = ?1 AND p.input_id = feed.value AND p.can_read))
          AND NOT EXISTS (SELECT 1 FROM digest_outputs dest
               WHERE dest.digest_id = d.id AND NOT EXISTS (SELECT 1 FROM output_permissions p
-              WHERE p.user_id = ?2 AND p.output_id = dest.output_id AND (p.can_draft OR p.can_publish)))))) AS digests",
+              WHERE p.user_id = ?1 AND p.output_id = dest.output_id AND (p.can_draft OR p.can_publish))))) AS digests",
     )
-    .bind(&[
-        crate::db::js_bool(p.is_admin()),
-        p.user.id.clone().into(),
-        p.tenant_id.clone().into(),
-    ])?
+    .bind(&[p.user.id.clone().into()])?
     .first::<serde_json::Value>(None).await?
     .ok_or_else(|| Error::from("Missing dashboard counts"))?;
 
@@ -297,12 +339,14 @@ async fn handle_bootstrap(req: &Request, env: &Env) -> Result<Response> {
             "authenticated": true,
             "devMode": dev,
             "whatsappEnabled": cfg!(feature = "whatsapp"),
+            "billingEnabled": billing::billing_enabled(env),
             "loginUrl": "/auth/login",
+            "orgs": p.orgs,
             "user": {
                 "id": p.user.id,
                 "email": p.user.email,
                 "name": p.user.name,
-                "role": p.user.role,
+                "isAdmin": p.is_any_org_admin(),
             },
             "permissions": p.permissions,
             "stats": counts,

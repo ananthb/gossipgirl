@@ -10,6 +10,7 @@ import Html exposing (Html, a, aside, button, div, h1, header, main_, nav, p, sp
 import Html.Attributes exposing (class, disabled, href, type_)
 import Html.Events exposing (onClick)
 import Http
+import Page.Account
 import Page.Dashboard
 import Page.Digests
 import Page.Inputs
@@ -35,6 +36,8 @@ type alias Model =
     , issuesPage : Page.Issues.Model
     , digestsPage : Page.Digests.Model
     , peoplePage : Page.People.Model
+    , accountPage : Page.Account.Model
+    , activeOrgId : Maybe String
     }
 
 
@@ -53,6 +56,8 @@ type Msg
     | IssuesMsg Page.Issues.Msg
     | DigestsMsg Page.Digests.Msg
     | PeopleMsg Page.People.Msg
+    | AccountMsg Page.Account.Msg
+    | ClearOrgFocus
 
 
 main : Program () Model Msg
@@ -80,6 +85,8 @@ init _ url key =
       , issuesPage = Page.Issues.init
       , digestsPage = Page.Digests.init
       , peoplePage = Page.People.init
+      , accountPage = Page.Account.init
+      , activeOrgId = Nothing
       }
     , Api.getBootstrap GotBootstrap
     )
@@ -220,6 +227,27 @@ update msg model =
             in
             ( { model | peoplePage = subModel }, Cmd.map PeopleMsg subCmd )
 
+        AccountMsg subMsg ->
+            let
+                ( subModel, subCmd, outMsg ) =
+                    Page.Account.update subMsg model.accountPage
+
+                nextModel =
+                    { model | accountPage = subModel }
+            in
+            case outMsg of
+                Page.Account.NoOut ->
+                    ( nextModel, Cmd.map AccountMsg subCmd )
+
+                Page.Account.SetOrgFocus maybeOrg ->
+                    ( { nextModel | activeOrgId = maybeOrg }, Cmd.map AccountMsg subCmd )
+
+                Page.Account.RefreshBootstrap ->
+                    ( nextModel, Cmd.batch [ Cmd.map AccountMsg subCmd, Api.getBootstrap GotBootstrap ] )
+
+        ClearOrgFocus ->
+            ( { model | activeOrgId = Nothing }, Cmd.none )
+
 
 loadForRoute : Bootstrap -> Route -> Model -> ( Model, Cmd Msg )
 loadForRoute bs route model =
@@ -284,6 +312,9 @@ loadForRoute bs route model =
                     Page.People.loadTeam isAdmin model.peoplePage
             in
             ( { model | peoplePage = subModel }, Cmd.map PeopleMsg subCmd )
+
+        Route.Account ->
+            ( model, Cmd.none )
 
         Route.NotFound ->
             ( model, Cmd.none )
@@ -418,6 +449,7 @@ viewShell bs model =
                         else
                             []
                        )
+                    ++ [ navLink model.route Route.Account ]
                 )
             , div [ class "sidebar-footer" ]
                 [ case bs.user of
@@ -453,7 +485,32 @@ viewShell bs model =
                 [ button [ type_ "button", class "btn btn-sm", onClick ToggleDrawer ] [ text "Menu" ]
                 , a [ Route.href Route.Dashboard, class "brand-name" ] [ text bs.appName ]
                 ]
-            , main_ [] [ viewActivePage bs model ]
+            , main_ []
+                [ case model.activeOrgId of
+                    Just focusId ->
+                        let
+                            orgName =
+                                bs.orgs
+                                    |> List.filter (\o -> o.id == focusId)
+                                    |> List.head
+                                    |> Maybe.map .name
+                                    |> Maybe.withDefault focusId
+                        in
+                        div
+                            [ class "alert alert-info"
+                            , Html.Attributes.style "margin" "12px 24px 0"
+                            , Html.Attributes.style "display" "flex"
+                            , Html.Attributes.style "justify-content" "space-between"
+                            , Html.Attributes.style "align-items" "center"
+                            ]
+                            [ span [] [ text ("Focused org: " ++ orgName) ]
+                            , button [ type_ "button", class "btn btn-sm", onClick ClearOrgFocus ] [ text "Show all orgs" ]
+                            ]
+
+                    Nothing ->
+                        text ""
+                , viewActivePage bs model
+                ]
             ]
         ]
 
@@ -496,6 +553,9 @@ viewActivePage bs model =
 
         Route.Team ->
             Html.map PeopleMsg (Page.People.viewTeamPage bs model.peoplePage)
+
+        Route.Account ->
+            Html.map AccountMsg (Page.Account.view bs model.activeOrgId model.accountPage)
 
         Route.NotFound ->
             div [ class "page-wrap" ]

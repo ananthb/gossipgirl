@@ -27,12 +27,12 @@ const UNSUB_TTL_SECS: i64 = 365 * 24 * 60 * 60;
 // Direct multi-channel deliveries (email + 1:1 WhatsApp Cloud API) keyed by endpoint_id.
 const PREPARE_DIRECT_DELIVERIES: &str = "
     INSERT INTO deliveries (
-        id, tenant_id, issue_id, output_id, account_id, channel, subscriber_id, endpoint_id,
+        id, org_id, issue_id, output_id, account_id, channel, subscriber_id, endpoint_id,
         email, address, status, created_at, updated_at
     )
     SELECT
         lower(hex(randomblob(16))),
-        i.tenant_id,
+        i.org_id,
         i.id,
         COALESCE(MAX(CASE WHEN es.output_id = i.output_id THEN es.output_id END), MIN(es.output_id)),
         COALESCE(MAX(CASE WHEN es.output_id = i.output_id THEN oa.account_id END), MIN(oa.account_id)),
@@ -68,12 +68,12 @@ const PREPARE_DIRECT_DELIVERIES: &str = "
 // Broadcast deliveries (e.g. WhatsApp Channels) keyed by (issue_id, account_id).
 const PREPARE_BROADCAST_DELIVERIES: &str = "
     INSERT INTO deliveries (
-        id, tenant_id, issue_id, output_id, account_id, channel, subscriber_id, endpoint_id,
+        id, org_id, issue_id, output_id, account_id, channel, subscriber_id, endpoint_id,
         email, address, status, created_at, updated_at
     )
     SELECT
         lower(hex(randomblob(16))),
-        i.tenant_id,
+        i.org_id,
         i.id,
         COALESCE(MAX(CASE WHEN oa.output_id = i.output_id THEN oa.output_id END), MIN(oa.output_id)),
         a.id,
@@ -235,7 +235,7 @@ pub async fn process_batch(batch: MessageBatch<()>, env: Env) -> Result<()> {
 async fn process_primary_job(env: &Env, db: &D1Database, job: &SendDeliveryJob) -> Result<bool> {
     let delivery = db
         .prepare(
-            "SELECT d.status, d.channel, d.output_id, d.account_id, d.subscriber_id, d.endpoint_id,
+            "SELECT d.org_id, d.status, d.channel, d.output_id, d.account_id, d.subscriber_id, d.endpoint_id,
                     d.email, d.address,
                     i.subject, i.body_markdown, i.body_html,
                     v.subject AS var_subject, v.body_markdown AS var_md, v.body_html AS var_html,
@@ -359,6 +359,13 @@ async fn process_primary_job(env: &Env, db: &D1Database, job: &SendDeliveryJob) 
             ])?
             .run()
             .await?;
+            let _ = crate::api::billing::charge_delivery_credit(
+                env,
+                db,
+                &row_str(&delivery, "org_id"),
+                &job.delivery_id,
+            )
+            .await;
             recalculate_issue_counts(db, &job.issue_id).await?;
             Ok(true)
         }

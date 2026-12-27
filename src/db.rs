@@ -164,12 +164,51 @@ pub fn target_statements(
     ])
 }
 
-pub async fn lists_exist(db: &D1Database, tenant_id: &str, ids: &[String]) -> Result<bool> {
-    let count = count_query(
-        db,
-        "SELECT COUNT(*) AS cnt FROM outputs WHERE tenant_id = ? AND id IN (SELECT value FROM json_each(?))",
-        &[tenant_id.into(), serde_json::to_string(ids)?.into()],
-    )
-    .await?;
-    Ok(count == ids.len() as i64)
+/// Verify every list ID exists and belongs to a single org, returning that `org_id`.
+pub async fn lists_single_org(db: &D1Database, ids: &[String]) -> Result<Option<String>> {
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let rows = db
+        .prepare("SELECT id, org_id FROM outputs WHERE id IN (SELECT value FROM json_each(?))")
+        .bind(&[serde_json::to_string(ids)?.into()])?
+        .all()
+        .await?
+        .results::<serde_json::Value>()?;
+    if rows.len() != ids.len() {
+        return Ok(None);
+    }
+    let first_org = row_str(&rows[0], "org_id");
+    if first_org.is_empty() || rows.iter().any(|r| row_str(r, "org_id") != first_org) {
+        return Ok(None);
+    }
+    Ok(Some(first_org))
+}
+
+/// Resolve the target org ID for an org-admin write: uses the explicit `requested` org
+/// when present, or defaults to the caller's sole admin org when they admin exactly one.
+pub fn resolve_admin_org_id(
+    principal: &crate::auth::Principal,
+    requested: Option<&str>,
+) -> std::result::Result<String, &'static str> {
+    if let Some(oid) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(oid.to_string());
+    }
+    if principal.permissions.org_admin_ids.len() == 1 {
+        return Ok(principal.permissions.org_admin_ids[0].clone());
+    }
+    if principal.permissions.org_admin_ids.is_empty() {
+        return Err("Org administrator grant is required.");
+    }
+    Err("Please select an org (orgId is required when you administer multiple orgs).")
+}
+
+/// Read an optional query parameter from a request URL.
+pub fn query_param(req: &Request, key: &str) -> Option<String> {
+    req.url().ok().and_then(|u| {
+        u.query_pairs()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.trim().to_string())
+            .filter(|s| !s.is_empty())
+    })
 }

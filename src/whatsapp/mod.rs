@@ -555,9 +555,10 @@ pub async fn handle_signup_config(
     db: &D1Database,
     principal: &Principal,
 ) -> Result<Response> {
-    if let Err(e) = principal.require_admin() {
-        return e.into_response();
-    }
+    let org_id = match crate::db::resolve_admin_org_id(principal, None) {
+        Ok(id) => id,
+        Err(msg) => return json_error("org_admin_required", msg, 403),
+    };
     let app_id = env_opt(env, "META_APP_ID").unwrap_or_default();
     let config_id = env_opt(env, "WHATSAPP_SIGNUP_CONFIG_ID").unwrap_or_default();
     let enabled = !app_id.is_empty() && !config_id.is_empty();
@@ -566,11 +567,11 @@ pub async fn handle_signup_config(
         let now = now_iso();
         let exp = now_epoch_secs() + SIGNUP_STATE_TTL_SECS;
         db.prepare(
-            "INSERT INTO signup_states (state, tenant_id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO signup_states (state, org_id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
         )
         .bind(&[
             tok.clone().into(),
-            principal.tenant_id.as_str().into(),
+            org_id.as_str().into(),
             principal.user.id.clone().into(),
             crate::db::js_i64(exp),
             now.into(),
@@ -618,9 +619,6 @@ pub async fn handle_signup_callback(
     db: &D1Database,
     principal: &Principal,
 ) -> Result<Response> {
-    if let Err(e) = principal.require_admin() {
-        return e.into_response();
-    }
     let body: EmbeddedSignupCallbackBody = match req.json().await {
         Ok(b) => b,
         Err(e) => return json_error("invalid_body", &format!("Invalid signup payload: {e}"), 400),
@@ -630,22 +628,25 @@ pub async fn handle_signup_callback(
     let now_secs = now_epoch_secs();
     let consumed = db
         .prepare(
-            "DELETE FROM signup_states WHERE state = ? AND tenant_id = ? AND user_id = ? AND expires_at >= ? RETURNING state",
+            "DELETE FROM signup_states WHERE state = ? AND user_id = ? AND expires_at >= ? RETURNING org_id",
         )
         .bind(&[
             body.state.as_str().into(),
-            principal.tenant_id.as_str().into(),
             principal.user.id.as_str().into(),
             crate::db::js_i64(now_secs),
         ])?
         .first::<serde_json::Value>(None)
         .await?;
-    if consumed.is_none() {
+    let Some(consumed) = consumed else {
         return json_error(
             "invalid_state",
             "Signup session expired. Please try again.",
             400,
         );
+    };
+    let org_id = crate::db::row_str(&consumed, "org_id");
+    if let Err(e) = principal.require_org_admin(&org_id) {
+        return e.into_response();
     }
 
     let app_id = env_opt(env, "META_APP_ID").unwrap_or_default();
@@ -764,10 +765,10 @@ pub async fn handle_signup_callback(
     let new_id = generate_id();
     db.prepare(
         "INSERT INTO accounts (
-            id, tenant_id, name, channel, provider, delivery_mode, external_id, display_address,
+            id, org_id, name, channel, provider, delivery_mode, external_id, display_address,
             config_json, secret_encrypted, enabled, status, created_at, updated_at
         ) VALUES (?, ?, ?, 'whatsapp', 'whatsapp_cloud', 'direct', ?, ?, ?, ?, 1, 'active', ?, ?)
-        ON CONFLICT(tenant_id, channel, external_id) WHERE external_id IS NOT NULL AND external_id != ''
+        ON CONFLICT(org_id, channel, external_id) WHERE external_id IS NOT NULL AND external_id != ''
         DO UPDATE SET
             name = excluded.name,
             display_address = excluded.display_address,
@@ -779,7 +780,7 @@ pub async fn handle_signup_callback(
     )
     .bind(&[
         new_id.into(),
-        principal.tenant_id.as_str().into(),
+        org_id.as_str().into(),
         account_name.clone().into(),
         phone_number_id.clone().into(),
         display_phone.clone().into(),
