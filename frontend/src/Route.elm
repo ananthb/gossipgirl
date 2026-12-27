@@ -13,9 +13,10 @@ type Route
     = Dashboard
     | Inputs
     | Outputs
+    | Subscribers
     | Issues
     | Digests
-    | People
+    | Team
     | NotFound
 
 
@@ -25,9 +26,11 @@ parser =
         [ Parser.map Dashboard top
         , Parser.map Inputs (s "inputs")
         , Parser.map Outputs (s "outputs")
+        , Parser.map Subscribers (s "subscribers")
+        , Parser.map Subscribers (s "people")
         , Parser.map Issues (s "issues")
         , Parser.map Digests (s "digests")
-        , Parser.map People (s "people")
+        , Parser.map Team (s "team")
         ]
 
 
@@ -48,14 +51,17 @@ toPath route =
         Outputs ->
             "/outputs"
 
+        Subscribers ->
+            "/subscribers"
+
         Issues ->
             "/issues"
 
         Digests ->
             "/digests"
 
-        People ->
-            "/people"
+        Team ->
+            "/team"
 
         NotFound ->
             "/"
@@ -78,14 +84,17 @@ title route =
         Outputs ->
             "Subscriber Lists"
 
+        Subscribers ->
+            "Subscribers"
+
         Issues ->
             "Campaigns"
 
         Digests ->
             "Digests"
 
-        People ->
-            "People"
+        Team ->
+            "Team"
 
         NotFound ->
             "Not Found"

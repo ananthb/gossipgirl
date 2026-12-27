@@ -1,4 +1,4 @@
-module Page.People exposing (Model, Msg, Tab(..), init, load, update, view)
+module Page.People exposing (Model, Msg, Tab(..), init, load, loadSubscribers, loadTeam, update, view, viewSubscribersPage, viewTeamPage)
 
 {-| People directory: Subscribers tab and admin-only Team permissions tab.
 -}
@@ -83,6 +83,40 @@ init =
     , savingUserId = Nothing
     , feedback = Nothing
     }
+
+
+loadSubscribers : Model -> ( Model, Cmd Msg )
+loadSubscribers model =
+    ( { model
+        | activeTab = SubscribersTab
+        , subscribers = RemoteData.Loading
+        , outputs = RemoteData.Loading
+      }
+    , Cmd.batch
+        [ Api.getSubscribers model.listFilter (GotSubscribers model.listFilter)
+        , Api.getOutputs GotOutputs
+        ]
+    )
+
+
+loadTeam : Bool -> Model -> ( Model, Cmd Msg )
+loadTeam isAdmin model =
+    if isAdmin then
+        ( { model
+            | activeTab = TeamTab
+            , users = RemoteData.Loading
+            , inputs = RemoteData.Loading
+            , outputs = RemoteData.Loading
+          }
+        , Cmd.batch
+            [ Api.getUsers GotUsers
+            , Api.getInputs GotInputs
+            , Api.getOutputs GotOutputs
+            ]
+        )
+
+    else
+        ( { model | activeTab = TeamTab }, Cmd.none )
 
 
 load : Bool -> Model -> ( Model, Cmd Msg )
@@ -327,6 +361,74 @@ updatePermsDict userId fn dict =
             Dict.get userId dict |> Maybe.withDefault Types.emptyPermissions
     in
     Dict.insert userId (fn current) dict
+
+
+viewSubscribersPage : Bootstrap -> Model -> Html Msg
+viewSubscribersPage bootstrap model =
+    let
+        isAdmin =
+            bootstrap.user |> Maybe.map .isAdmin |> Maybe.withDefault False
+
+        lists =
+            RemoteData.withDefault [] model.outputs
+                |> List.filter (\o -> isAdmin || List.member o.id bootstrap.permissions.subscriberManageIds)
+    in
+    div [ class "page-wrap" ]
+        [ Ui.pageHeader
+            "Subscribers"
+            "People subscribed to your subscriber lists."
+            (if not (List.isEmpty lists) then
+                [ button [ type_ "button", class "btn btn-primary", onClick ToggleAddSubscriber ]
+                    [ text
+                        (if model.showAddSubscriber then
+                            "Cancel"
+
+                         else
+                            "Add Subscriber"
+                        )
+                    ]
+                ]
+
+             else
+                []
+            )
+        , case model.feedback of
+            Just ( variant, message ) ->
+                Ui.alertBanner variant message (Just DismissFeedback)
+
+            Nothing ->
+                text ""
+        , if isAdmin || not (List.isEmpty bootstrap.permissions.subscriberManageIds) then
+            viewSubscribers isAdmin bootstrap.whatsappEnabled lists model
+
+          else
+            Ui.emptyState "You need subscriber access to a subscriber list."
+        ]
+
+
+viewTeamPage : Bootstrap -> Model -> Html Msg
+viewTeamPage bootstrap model =
+    let
+        isAdmin =
+            bootstrap.user |> Maybe.map .isAdmin |> Maybe.withDefault False
+    in
+    div [ class "page-wrap" ]
+        [ Ui.pageHeader
+            "Team"
+            "Manage team members and their per-feed and per-list permissions."
+            []
+        , case model.feedback of
+            Just ( variant, message ) ->
+                Ui.alertBanner variant message (Just DismissFeedback)
+
+            Nothing ->
+                text ""
+        , if isAdmin then
+            viewTeam model
+
+          else
+            Ui.errorCard "Administrator privileges are required to manage team permissions."
+        ]
 
 
 view : Bootstrap -> Model -> Html Msg

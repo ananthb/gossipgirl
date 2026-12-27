@@ -55,11 +55,19 @@ fn serve_shell(env: &Env, status: u16) -> Result<Response> {
 }
 
 fn is_app_route(path: &str) -> bool {
-    path == "/"
-        || path == "/index.html"
-        || path == "/login"
-        || path == "/app"
-        || path.starts_with("/app/")
+    matches!(
+        path,
+        "/" | "/index.html"
+            | "/login"
+            | "/app"
+            | "/inputs"
+            | "/outputs"
+            | "/subscribers"
+            | "/issues"
+            | "/digests"
+            | "/team"
+            | "/people"
+    ) || path.starts_with("/app/")
 }
 
 #[event(fetch)]

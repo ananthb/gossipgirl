@@ -271,10 +271,17 @@ loadForRoute bs route model =
             in
             ( { model | digestsPage = subModel }, Cmd.map DigestsMsg subCmd )
 
-        Route.People ->
+        Route.Subscribers ->
             let
                 ( subModel, subCmd ) =
-                    Page.People.load isAdmin model.peoplePage
+                    Page.People.loadSubscribers model.peoplePage
+            in
+            ( { model | peoplePage = subModel }, Cmd.map PeopleMsg subCmd )
+
+        Route.Team ->
+            let
+                ( subModel, subCmd ) =
+                    Page.People.loadTeam isAdmin model.peoplePage
             in
             ( { model | peoplePage = subModel }, Cmd.map PeopleMsg subCmd )
 
@@ -398,13 +405,20 @@ viewShell bs model =
                 [ a [ Route.href Route.Dashboard, class "brand-name" ] [ text bs.appName ]
                 ]
             , nav [ class "nav-list" ]
-                [ navLink model.route Route.Dashboard
-                , navLink model.route Route.Inputs
-                , navLink model.route Route.Outputs
-                , navLink model.route Route.Issues
-                , navLink model.route Route.Digests
-                , navLink model.route Route.People
-                ]
+                ([ navLink model.route Route.Dashboard
+                 , navLink model.route Route.Inputs
+                 , navLink model.route Route.Outputs
+                 , navLink model.route Route.Subscribers
+                 , navLink model.route Route.Issues
+                 , navLink model.route Route.Digests
+                 ]
+                    ++ (if bs.user |> Maybe.map .isAdmin |> Maybe.withDefault False then
+                            [ navLink model.route Route.Team ]
+
+                        else
+                            []
+                       )
+                )
             , div [ class "sidebar-footer" ]
                 [ case bs.user of
                     Just u ->
@@ -477,8 +491,11 @@ viewActivePage bs model =
         Route.Digests ->
             Html.map DigestsMsg (Page.Digests.view bs model.digestsPage)
 
-        Route.People ->
-            Html.map PeopleMsg (Page.People.view bs model.peoplePage)
+        Route.Subscribers ->
+            Html.map PeopleMsg (Page.People.viewSubscribersPage bs model.peoplePage)
+
+        Route.Team ->
+            Html.map PeopleMsg (Page.People.viewTeamPage bs model.peoplePage)
 
         Route.NotFound ->
             div [ class "page-wrap" ]

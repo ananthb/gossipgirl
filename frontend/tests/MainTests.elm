@@ -37,8 +37,11 @@ routeTests =
             \_ -> Expect.equal Issues (parsePath "/issues")
         , test "parses /digests" <|
             \_ -> Expect.equal Digests (parsePath "/digests")
-        , test "parses /people" <|
-            \_ -> Expect.equal People (parsePath "/people")
+        , test "parses /subscribers and legacy /people" <|
+            \_ ->
+                Expect.equal
+                    ( Subscribers, Subscribers, Team )
+                    ( parsePath "/subscribers", parsePath "/people", parsePath "/team" )
         , test "parses unknown path as NotFound" <|
             \_ -> Expect.equal NotFound (parsePath "/unknown/path")
         , test "round-trips known routes via toPath" <|
