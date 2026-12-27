@@ -71,16 +71,24 @@ async fn row_to_json(db: &D1Database, row: &serde_json::Value) -> Result<serde_j
         .collect();
     let account_ids: Vec<String> = acct_rows.iter().map(|a| row_str(a, "id")).collect();
 
+    let from_name = row_str(row, "from_name");
+    let branding = crate::email::render::EmailBranding::from_json(
+        row_opt_str(row, "branding_json").as_deref(),
+        &from_name,
+        None,
+    );
+
     Ok(serde_json::json!({
         "id": id,
         "name": row_str(row, "name"),
         "slug": row_str(row, "slug"),
         "description": row_str(row, "description"),
-        "fromName": row_str(row, "from_name"),
+        "fromName": from_name,
         "fromEmail": row_str(row, "from_email"),
         "replyTo": row_opt_str(row, "reply_to"),
         "doubleOptin": row_bool(row, "double_optin"),
         "publicSignup": row_bool(row, "public_signup"),
+        "branding": branding,
         "subscriberCount": subscriber_count,
         "accountIds": account_ids,
         "accounts": accounts,
@@ -358,4 +366,44 @@ pub async fn delete(db: &D1Database, principal: &Principal, id: &str) -> Result<
         );
     }
     json_response(&serde_json::json!({ "ok": true }), 200)
+}
+
+/// `PUT /api/outputs/:id/branding`: update per-list email branding.
+pub async fn update_branding(
+    mut req: Request,
+    db: &D1Database,
+    principal: &Principal,
+    id: &str,
+) -> Result<Response> {
+    if let Err(e) = principal.require_admin() {
+        return e.into_response();
+    }
+    let body: crate::email::render::EmailBranding = match req.json().await {
+        Ok(b) => b,
+        Err(e) => return json_error("invalid_body", &format!("Invalid branding: {e}"), 400),
+    };
+    let cleaned = crate::email::render::EmailBranding {
+        brand_name: body.brand_name.trim().to_string(),
+        logo_url: body.logo_url.trim().to_string(),
+        accent_color: body.accent_color.trim().to_string(),
+        site_url: body.site_url.trim().to_string(),
+        footer_text: body.footer_text.trim().to_string(),
+    };
+    let branding_json = serde_json::to_string(&cleaned)
+        .map_err(|e| Error::from(format!("branding serialize: {e}")))?;
+    let result = db
+        .prepare("UPDATE outputs SET branding_json = ?, updated_at = ? WHERE id = ?")
+        .bind(&[branding_json.into(), now_iso().into(), id.into()])?
+        .run()
+        .await?;
+    if result.meta()?.and_then(|m| m.changes) != Some(1) {
+        return json_error("not_found", "Subscriber list not found.", 404);
+    }
+    let row = db
+        .prepare("SELECT * FROM outputs WHERE id = ?")
+        .bind(&[id.into()])?
+        .first::<serde_json::Value>(None)
+        .await?
+        .ok_or_else(|| Error::from("Subscriber list disappeared"))?;
+    json_response(&row_to_json(db, &row).await?, 200)
 }

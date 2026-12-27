@@ -6,7 +6,9 @@ use worker::*;
 
 use crate::crypto::{sign_token, signing_secret, verify_token, TokenPurpose};
 use crate::db::{check_rate_limit, row_bool, row_str};
-use crate::email::render::{markdown_to_html, wrap_html, wrap_text, EmailFooter};
+use crate::email::render::{
+    markdown_to_html, wrap_html_branded, wrap_text, EmailBranding, EmailFooter,
+};
 use crate::email::{format_from, CloudflareEmailTransport, EmailTransport, OutboundEmail};
 use crate::helpers::{
     app_name, env_opt, escape_html, generate_id, json_error, json_response, normalize_email,
@@ -409,7 +411,7 @@ async fn handle_post_signup(req: Request, env: &Env) -> Result<Response> {
             );
         };
         db.prepare(
-            "SELECT id, name, slug, description, from_name, from_email, reply_to, double_optin \
+            "SELECT id, name, slug, description, from_name, from_email, reply_to, double_optin, branding_json \
              FROM outputs WHERE public_signup = 1 AND lower(name) = ?",
         )
         .bind(&[host.into()])?
@@ -419,7 +421,7 @@ async fn handle_post_signup(req: Request, env: &Env) -> Result<Response> {
     } else {
         let placeholders = vec!["?"; parsed.list_ids.len()].join(", ");
         let sql = format!(
-            "SELECT id, name, slug, description, from_name, from_email, reply_to, double_optin \
+            "SELECT id, name, slug, description, from_name, from_email, reply_to, double_optin, branding_json \
              FROM outputs WHERE public_signup = 1 AND id IN ({placeholders})"
         );
         let params: Vec<wasm_bindgen::JsValue> = parsed
@@ -571,17 +573,25 @@ async fn handle_post_signup(req: Request, env: &Env) -> Result<Response> {
         let md = format!(
             "Please confirm your subscription to:\n\n{bullets}\n\n[Confirm subscription]({confirm_url})\n\nIf you did not request this, you can safely ignore this email."
         );
-        let brand = app_name(env);
+        let fallback_brand = if from_name.trim().is_empty() {
+            app_name(env)
+        } else {
+            from_name.clone()
+        };
         let logo = env_opt(env, "LOGO_URL");
+        let branding = EmailBranding::from_json(
+            first.get("branding_json").and_then(|v| v.as_str()),
+            &fallback_brand,
+            logo.as_deref(),
+        );
         let footer = EmailFooter {
             list_name: &list_summary,
             unsubscribe_url: None,
             manage_url: None,
         };
-        let html = wrap_html(
+        let html = wrap_html_branded(
             &format!("Confirm your subscription to {list_summary}"),
-            &brand,
-            logo.as_deref(),
+            &branding,
             &markdown_to_html(&md),
             &footer,
         );

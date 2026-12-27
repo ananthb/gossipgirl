@@ -28,6 +28,7 @@ module Api exposing
     , testInput
     , testSendIssue
     , updateIssue
+    , updateOutputBranding
     , updateUserPermissions
     , unsubscribe
     )
@@ -50,6 +51,7 @@ import Types
         , DigestRule
         , InputSource
         , Issue
+        , ListBranding
         , OutputChannel
         , Permissions
         , SenderAccount
@@ -554,6 +556,26 @@ setOutputAccounts outputId accountIds toMsg =
         , url = "/api/outputs/" ++ Url.percentEncode outputId ++ "/accounts"
         , body = Http.jsonBody (E.object [ ( "accountIds", E.list E.string accountIds ) ])
         , decoder = D.field "accounts" (D.list Types.senderAccountDecoder)
+        , toMsg = toMsg
+        }
+
+
+updateOutputBranding : String -> ListBranding -> (Result Http.Error OutputChannel -> msg) -> Cmd msg
+updateOutputBranding outputId branding toMsg =
+    mutateJson
+        { method = "PUT"
+        , url = "/api/outputs/" ++ Url.percentEncode outputId ++ "/branding"
+        , body =
+            Http.jsonBody
+                (E.object
+                    [ ( "brandName", E.string branding.brandName )
+                    , ( "logoUrl", E.string branding.logoUrl )
+                    , ( "accentColor", E.string branding.accentColor )
+                    , ( "siteUrl", E.string branding.siteUrl )
+                    , ( "footerText", E.string branding.footerText )
+                    ]
+                )
+        , decoder = Types.outputChannelDecoder
         , toMsg = toMsg
         }
 

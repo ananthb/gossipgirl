@@ -5,6 +5,7 @@ module Types exposing
     , FetchedItem
     , InputSource
     , Issue
+    , ListBranding
     , OutputChannel
     , Permissions
     , SenderAccount
@@ -119,12 +120,23 @@ type alias SenderAccount =
     }
 
 
+type alias ListBranding =
+    { brandName : String
+    , logoUrl : String
+    , accentColor : String
+    , siteUrl : String
+    , footerText : String
+    }
+
+
 type alias OutputChannel =
     { id : String
     , name : String
+    , slug : String
     , description : String
     , fromEmail : String
     , optin : String
+    , branding : ListBranding
     , subscriberCount : Maybe Int
     , accountIds : List String
     , accounts : List SenderAccount
@@ -400,14 +412,36 @@ senderAccountDecoder =
         |> andMap (optFieldEither "status" "status" D.string "active")
 
 
+emptyBranding : ListBranding
+emptyBranding =
+    { brandName = ""
+    , logoUrl = ""
+    , accentColor = ""
+    , siteUrl = ""
+    , footerText = ""
+    }
+
+
+listBrandingDecoder : Decoder ListBranding
+listBrandingDecoder =
+    D.succeed ListBranding
+        |> andMap (optFieldEither "brandName" "brand_name" D.string "")
+        |> andMap (optFieldEither "logoUrl" "logo_url" D.string "")
+        |> andMap (optFieldEither "accentColor" "accent_color" D.string "")
+        |> andMap (optFieldEither "siteUrl" "site_url" D.string "")
+        |> andMap (optFieldEither "footerText" "footer_text" D.string "")
+
+
 outputChannelDecoder : Decoder OutputChannel
 outputChannelDecoder =
     D.succeed OutputChannel
         |> andMap (D.field "id" D.string)
         |> andMap (D.field "name" D.string)
+        |> andMap (optFieldEither "slug" "slug" D.string "")
         |> andMap (optFieldEither "description" "description" D.string "")
         |> andMap (optFieldEither "fromEmail" "from_email" D.string "")
         |> andMap (D.oneOf [ D.field "doubleOptin" D.bool |> D.map (\v -> if v then "double" else "single"), optFieldEither "optin" "optin" D.string "double" ])
+        |> andMap (optFieldEither "branding" "branding" listBrandingDecoder emptyBranding)
         |> andMap (maybeFieldEither "subscriberCount" "subscriber_count" D.int)
         |> andMap (optFieldEither "accountIds" "account_ids" (D.list D.string) [])
         |> andMap (optFieldEither "accounts" "accounts" (D.list senderAccountDecoder) [])

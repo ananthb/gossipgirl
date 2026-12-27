@@ -10,7 +10,7 @@ import Html.Events exposing (onCheck, onClick, onInput, onSubmit)
 import Http
 import Ports
 import RemoteData exposing (WebData)
-import Types exposing (Bootstrap, OutputChannel, SenderAccount)
+import Types exposing (Bootstrap, ListBranding, OutputChannel, SenderAccount)
 import Ui
 
 
@@ -25,6 +25,13 @@ type alias Model =
     , saving : Bool
     , snippetOutputId : Maybe String
     , channelsOutputId : Maybe String
+    , brandingOutputId : Maybe String
+    , editBrandName : String
+    , editLogoUrl : String
+    , editAccentColor : String
+    , editSiteUrl : String
+    , editFooterText : String
+    , savingBranding : Bool
     , copiedId : Maybe String
     , showAccountForm : Bool
     , acctName : String
@@ -54,6 +61,14 @@ type Msg
     | DeletedOutput String (Result Http.Error ())
     | ToggleSnippet String
     | ToggleChannels String
+    | ToggleBranding OutputChannel
+    | SetEditBrandName String
+    | SetEditLogoUrl String
+    | SetEditAccentColor String
+    | SetEditSiteUrl String
+    | SetEditFooterText String
+    | SaveBranding String
+    | SavedBranding (Result Http.Error OutputChannel)
     | ToggleOutputAccount OutputChannel String
     | UpdatedOutputAccounts String (Result Http.Error (List SenderAccount))
     | CopySnippet String String
@@ -85,6 +100,13 @@ init =
     , saving = False
     , snippetOutputId = Nothing
     , channelsOutputId = Nothing
+    , brandingOutputId = Nothing
+    , editBrandName = ""
+    , editLogoUrl = ""
+    , editAccentColor = ""
+    , editSiteUrl = ""
+    , editFooterText = ""
+    , savingBranding = False
     , copiedId = Nothing
     , showAccountForm = False
     , acctName = ""
@@ -214,6 +236,75 @@ update msg model =
 
                     else
                         Just id
+              }
+            , Cmd.none
+            )
+
+        ToggleBranding output ->
+            if model.brandingOutputId == Just output.id then
+                ( { model | brandingOutputId = Nothing }, Cmd.none )
+
+            else
+                ( { model
+                    | brandingOutputId = Just output.id
+                    , editBrandName = output.branding.brandName
+                    , editLogoUrl = output.branding.logoUrl
+                    , editAccentColor = output.branding.accentColor
+                    , editSiteUrl = output.branding.siteUrl
+                    , editFooterText = output.branding.footerText
+                  }
+                , Cmd.none
+                )
+
+        SetEditBrandName v ->
+            ( { model | editBrandName = v }, Cmd.none )
+
+        SetEditLogoUrl v ->
+            ( { model | editLogoUrl = v }, Cmd.none )
+
+        SetEditAccentColor v ->
+            ( { model | editAccentColor = v }, Cmd.none )
+
+        SetEditSiteUrl v ->
+            ( { model | editSiteUrl = v }, Cmd.none )
+
+        SetEditFooterText v ->
+            ( { model | editFooterText = v }, Cmd.none )
+
+        SaveBranding outputId ->
+            ( { model | savingBranding = True, feedback = Nothing }
+            , Api.updateOutputBranding outputId
+                { brandName = String.trim model.editBrandName
+                , logoUrl = String.trim model.editLogoUrl
+                , accentColor = String.trim model.editAccentColor
+                , siteUrl = String.trim model.editSiteUrl
+                , footerText = String.trim model.editFooterText
+                }
+                SavedBranding
+            )
+
+        SavedBranding (Ok updated) ->
+            let
+                replaceItem o =
+                    if o.id == updated.id then
+                        updated
+
+                    else
+                        o
+            in
+            ( { model
+                | outputs = RemoteData.map (List.map replaceItem) model.outputs
+                , savingBranding = False
+                , brandingOutputId = Nothing
+                , feedback = Just ( "alert-ok", "Updated branding for \"" ++ updated.name ++ "\"." )
+              }
+            , Cmd.none
+            )
+
+        SavedBranding (Err err) ->
+            ( { model
+                | savingBranding = False
+                , feedback = Just ( "alert-bad", Api.httpErrorToString err )
               }
             , Cmd.none
             )
@@ -510,6 +601,9 @@ viewOutputRows isAdmin allAccounts model item =
         isChannelsOpen =
             model.channelsOutputId == Just item.id
 
+        isBrandingOpen =
+            model.brandingOutputId == Just item.id
+
         snippet =
             embedSnippet item
 
@@ -518,7 +612,14 @@ viewOutputRows isAdmin allAccounts model item =
     in
     tr []
         [ td []
-            [ div [] [ text item.name ]
+            [ div []
+                [ text item.name
+                , if String.isEmpty item.slug then
+                    text ""
+
+                  else
+                    span [ class "mono small muted", Html.Attributes.style "margin-left" "8px" ] [ text item.slug ]
+                ]
             , if String.isEmpty item.description then
                 text ""
 
@@ -548,6 +649,19 @@ viewOutputRows isAdmin allAccounts model item =
 
                              else
                                 "Channels"
+                            )
+                        ]
+
+                  else
+                    text ""
+                , if isAdmin then
+                    button [ type_ "button", class "btn btn-sm", onClick (ToggleBranding item) ]
+                        [ text
+                            (if isBrandingOpen then
+                                "Hide Branding"
+
+                             else
+                                "Branding"
                             )
                         ]
 
@@ -594,6 +708,55 @@ viewOutputRows isAdmin allAccounts model item =
                                         )
                                         allAccounts
                                     )
+                            ]
+                        ]
+                    ]
+                ]
+
+            else
+                []
+           )
+        ++ (if isAdmin && isBrandingOpen then
+                [ tr []
+                    [ td [ Html.Attributes.colspan 5 ]
+                        [ div [ class "preview-panel" ]
+                            [ h3 [] [ text ("Email branding for " ++ item.name) ]
+                            , form [ onSubmit (SaveBranding item.id) ]
+                                [ div [ class "form-grid" ]
+                                    [ div [ class "field" ]
+                                        [ label [] [ text "Brand Name" ]
+                                        , input [ class "input", type_ "text", placeholder "Lila Arts Centre", value model.editBrandName, onInput SetEditBrandName ] []
+                                        ]
+                                    , div [ class "field" ]
+                                        [ label [] [ text "Accent Color (hex)" ]
+                                        , input [ class "input", type_ "text", placeholder "#b83b2a", value model.editAccentColor, onInput SetEditAccentColor ] []
+                                        ]
+                                    , div [ class "field" ]
+                                        [ label [] [ text "Logo URL (optional)" ]
+                                        , input [ class "input", type_ "url", placeholder "https://example.com/logo.png", value model.editLogoUrl, onInput SetEditLogoUrl ] []
+                                        ]
+                                    , div [ class "field" ]
+                                        [ label [] [ text "Site URL (optional)" ]
+                                        , input [ class "input", type_ "url", placeholder "https://example.com", value model.editSiteUrl, onInput SetEditSiteUrl ] []
+                                        ]
+                                    , div [ class "field field-full" ]
+                                        [ label [] [ text "Footer Text (optional)" ]
+                                        , input [ class "input", type_ "text", placeholder "Address or note shown above Manage/Unsubscribe links", value model.editFooterText, onInput SetEditFooterText ] []
+                                        ]
+                                    ]
+                                , div [ class "form-actions" ]
+                                    [ button [ type_ "button", class "btn btn-sm", onClick (ToggleBranding item) ] [ text "Cancel" ]
+                                    , button [ type_ "submit", class "btn btn-sm btn-primary", disabled model.savingBranding ]
+                                        [ text
+                                            (if model.savingBranding then
+                                                "Saving…"
+
+                                             else
+                                                "Save Branding"
+                                            )
+                                        ]
+                                    ]
+                                ]
                             ]
                         ]
                     ]

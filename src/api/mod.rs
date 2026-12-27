@@ -105,6 +105,13 @@ pub async fn handle(req: Request, env: Env, path: &str) -> Result<Response> {
                 json_error("method_not_allowed", "Method not allowed.", 405)
             };
         }
+        if let Some(id) = rest.strip_suffix("/branding") {
+            return if method == Method::Put {
+                outputs::update_branding(req, &db, &principal, id).await
+            } else {
+                json_error("method_not_allowed", "Method not allowed.", 405)
+            };
+        }
         if !rest.is_empty() && !rest.contains('/') {
             return match method {
                 Method::Put => outputs::update(req, &db, &principal, rest).await,
