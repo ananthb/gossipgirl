@@ -66,6 +66,11 @@ binding = "ENCRYPTION_KEY"
 store_id = "b05909cc85d54c9ca0b124bd2f557444"
 secret_name = "gossipgirl-encryption-key"
 
+[[secrets_store_secrets]]
+binding = "TURNSTILE_SECRET_KEY"
+store_id = "b05909cc85d54c9ca0b124bd2f557444"
+secret_name = "gossipgirl-turnstile-secret"
+
 # Hourly cron trigger; individual digests match their own 5-field UTC cron expression.
 [triggers]
 crons = ["0 * * * *"]
@@ -77,6 +82,7 @@ invocation_logs = true
 [vars]
 ENVIRONMENT = "production"
 OIDC_REQUIRE_CLIENT_SECRET = "1"
+TURNSTILE_SITE_KEY = "0x4AAAAAAHEBlzMX7NB6MGwx"
 
 # Optional / required runtime vars (set in Dashboard or via wrangler):
 #   PUBLIC_BASE_URL          e.g. https://lists.example.com
