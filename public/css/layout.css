@@ -40,13 +40,6 @@
   color: var(--accent);
 }
 
-.brand-tag {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--fg-2);
-}
-
 .nav-list {
   display: flex;
   flex-direction: column;

@@ -1,21 +1,22 @@
 module Page.Outputs exposing (Model, Msg, init, load, update, view)
 
-{-| Write-only Email outputs management and embeddable `site-signup.js` HTML snippets.
+{-| Subscriber Lists (multi-channel audiences) and Sender Accounts (Email, WhatsApp Cloud API, WhatsApp Channels).
 -}
 
 import Api
-import Html exposing (Html, button, div, form, h2, input, label, option, p, pre, select, span, table, tbody, td, text, th, thead, tr)
-import Html.Attributes exposing (class, disabled, placeholder, required, selected, type_, value)
-import Html.Events exposing (onClick, onInput, onSubmit)
+import Html exposing (Html, button, div, form, h2, h3, input, label, option, p, pre, select, span, table, tbody, td, text, th, thead, tr)
+import Html.Attributes exposing (checked, class, disabled, placeholder, required, selected, type_, value)
+import Html.Events exposing (onCheck, onClick, onInput, onSubmit)
 import Http
 import Ports
 import RemoteData exposing (WebData)
-import Types exposing (OutputChannel)
+import Types exposing (Bootstrap, OutputChannel, SenderAccount)
 import Ui
 
 
 type alias Model =
     { outputs : WebData (List OutputChannel)
+    , accounts : WebData (List SenderAccount)
     , showForm : Bool
     , name : String
     , description : String
@@ -23,13 +24,25 @@ type alias Model =
     , optin : String
     , saving : Bool
     , snippetOutputId : Maybe String
+    , channelsOutputId : Maybe String
     , copiedId : Maybe String
+    , showAccountForm : Bool
+    , acctName : String
+    , acctChannel : String
+    , acctExternalId : String
+    , acctDisplayAddress : String
+    , acctWabaId : String
+    , acctTemplateName : String
+    , acctApiBase : String
+    , acctSecret : String
+    , savingAccount : Bool
     , feedback : Maybe ( String, String )
     }
 
 
 type Msg
     = GotOutputs (Result Http.Error (List OutputChannel))
+    | GotAccounts (Result Http.Error (List SenderAccount))
     | ToggleForm
     | SetName String
     | SetDescription String
@@ -40,13 +53,30 @@ type Msg
     | DeleteOutput String
     | DeletedOutput String (Result Http.Error ())
     | ToggleSnippet String
+    | ToggleChannels String
+    | ToggleOutputAccount OutputChannel String
+    | UpdatedOutputAccounts String (Result Http.Error (List SenderAccount))
     | CopySnippet String String
+    | ToggleAccountForm
+    | SetAcctName String
+    | SetAcctChannel String
+    | SetAcctExternalId String
+    | SetAcctDisplayAddress String
+    | SetAcctWabaId String
+    | SetAcctTemplateName String
+    | SetAcctApiBase String
+    | SetAcctSecret String
+    | SubmitCreateAccount
+    | CreatedAccount (Result Http.Error SenderAccount)
+    | DeleteAccount String
+    | DeletedAccount String (Result Http.Error ())
     | DismissFeedback
 
 
 init : Model
 init =
     { outputs = RemoteData.NotAsked
+    , accounts = RemoteData.NotAsked
     , showForm = False
     , name = ""
     , description = ""
@@ -54,15 +84,29 @@ init =
     , optin = "double"
     , saving = False
     , snippetOutputId = Nothing
+    , channelsOutputId = Nothing
     , copiedId = Nothing
+    , showAccountForm = False
+    , acctName = ""
+    , acctChannel = "email"
+    , acctExternalId = ""
+    , acctDisplayAddress = ""
+    , acctWabaId = ""
+    , acctTemplateName = ""
+    , acctApiBase = ""
+    , acctSecret = ""
+    , savingAccount = False
     , feedback = Nothing
     }
 
 
 load : Model -> ( Model, Cmd Msg )
 load model =
-    ( { model | outputs = RemoteData.Loading }
-    , Api.getOutputs GotOutputs
+    ( { model | outputs = RemoteData.Loading, accounts = RemoteData.Loading }
+    , Cmd.batch
+        [ Api.getOutputs GotOutputs
+        , Api.getAccounts GotAccounts
+        ]
     )
 
 
@@ -71,6 +115,9 @@ update msg model =
     case msg of
         GotOutputs result ->
             ( { model | outputs = RemoteData.fromResult result }, Cmd.none )
+
+        GotAccounts result ->
+            ( { model | accounts = RemoteData.fromResult result }, Cmd.none )
 
         ToggleForm ->
             ( { model | showForm = not model.showForm, feedback = Nothing }, Cmd.none )
@@ -105,9 +152,9 @@ update msg model =
                 , showForm = False
                 , name = ""
                 , description = ""
-                , feedback = Just ( "alert-ok", "Email output \"" ++ created.name ++ "\" created." )
+                , feedback = Just ( "alert-ok", "Subscriber list \"" ++ created.name ++ "\" created." )
               }
-            , Cmd.none
+            , Api.getAccounts GotAccounts
             )
 
         CreatedOutput (Err err) ->
@@ -132,7 +179,13 @@ update msg model =
 
                     else
                         model.snippetOutputId
-                , feedback = Just ( "alert-ok", "Email output deleted." )
+                , channelsOutputId =
+                    if model.channelsOutputId == Just id then
+                        Nothing
+
+                    else
+                        model.channelsOutputId
+                , feedback = Just ( "alert-ok", "Subscriber list deleted." )
               }
             , Cmd.none
             )
@@ -153,13 +206,155 @@ update msg model =
             , Cmd.none
             )
 
+        ToggleChannels id ->
+            ( { model
+                | channelsOutputId =
+                    if model.channelsOutputId == Just id then
+                        Nothing
+
+                    else
+                        Just id
+              }
+            , Cmd.none
+            )
+
+        ToggleOutputAccount output acctId ->
+            let
+                nextIds =
+                    Ui.toggleMember acctId output.accountIds
+            in
+            ( { model | feedback = Nothing }
+            , Api.setOutputAccounts output.id nextIds (UpdatedOutputAccounts output.id)
+            )
+
+        UpdatedOutputAccounts outputId (Ok accts) ->
+            let
+                acctIds =
+                    List.map .id accts
+
+                updateItem o =
+                    if o.id == outputId then
+                        { o | accounts = accts, accountIds = acctIds }
+
+                    else
+                        o
+            in
+            ( { model
+                | outputs = RemoteData.map (List.map updateItem) model.outputs
+                , feedback = Just ( "alert-ok", "Updated sender accounts for subscriber list." )
+              }
+            , Cmd.none
+            )
+
+        UpdatedOutputAccounts _ (Err err) ->
+            ( { model | feedback = Just ( "alert-bad", Api.httpErrorToString err ) }, Cmd.none )
+
         CopySnippet id snippet ->
             ( { model | copiedId = Just id }
             , Ports.copyText snippet
             )
 
+        ToggleAccountForm ->
+            ( { model | showAccountForm = not model.showAccountForm, feedback = Nothing }, Cmd.none )
+
+        SetAcctName v ->
+            ( { model | acctName = v }, Cmd.none )
+
+        SetAcctChannel v ->
+            ( { model | acctChannel = v }, Cmd.none )
+
+        SetAcctExternalId v ->
+            ( { model | acctExternalId = v }, Cmd.none )
+
+        SetAcctDisplayAddress v ->
+            ( { model | acctDisplayAddress = v }, Cmd.none )
+
+        SetAcctWabaId v ->
+            ( { model | acctWabaId = v }, Cmd.none )
+
+        SetAcctTemplateName v ->
+            ( { model | acctTemplateName = v }, Cmd.none )
+
+        SetAcctApiBase v ->
+            ( { model | acctApiBase = v }, Cmd.none )
+
+        SetAcctSecret v ->
+            ( { model | acctSecret = v }, Cmd.none )
+
+        SubmitCreateAccount ->
+            ( { model | savingAccount = True, feedback = Nothing }
+            , Api.createAccount
+                { name = String.trim model.acctName
+                , channel = model.acctChannel
+                , externalId = String.trim model.acctExternalId
+                , displayAddress = String.trim model.acctDisplayAddress
+                , wabaId = String.trim model.acctWabaId
+                , templateName = String.trim model.acctTemplateName
+                , apiBase = String.trim model.acctApiBase
+                , secret = String.trim model.acctSecret
+                }
+                CreatedAccount
+            )
+
+        CreatedAccount (Ok created) ->
+            ( { model
+                | accounts = RemoteData.map (\xs -> created :: xs) model.accounts
+                , savingAccount = False
+                , showAccountForm = False
+                , acctName = ""
+                , acctExternalId = ""
+                , acctDisplayAddress = ""
+                , acctWabaId = ""
+                , acctTemplateName = ""
+                , acctApiBase = ""
+                , acctSecret = ""
+                , feedback = Just ( "alert-ok", "Sender account \"" ++ created.name ++ "\" added." )
+              }
+            , Cmd.none
+            )
+
+        CreatedAccount (Err err) ->
+            ( { model
+                | savingAccount = False
+                , feedback = Just ( "alert-bad", Api.httpErrorToString err )
+              }
+            , Cmd.none
+            )
+
+        DeleteAccount id ->
+            ( { model | feedback = Nothing }
+            , Api.deleteAccount id (DeletedAccount id)
+            )
+
+        DeletedAccount id (Ok ()) ->
+            ( { model
+                | accounts = RemoteData.map (List.filter (\a -> a.id /= id)) model.accounts
+                , feedback = Just ( "alert-ok", "Sender account deleted." )
+              }
+            , Api.getOutputs GotOutputs
+            )
+
+        DeletedAccount _ (Err err) ->
+            ( { model | feedback = Just ( "alert-bad", Api.httpErrorToString err ) }, Cmd.none )
+
         DismissFeedback ->
             ( { model | feedback = Nothing }, Cmd.none )
+
+
+channelLabel : String -> String
+channelLabel ch =
+    case ch of
+        "email" ->
+            "Email"
+
+        "whatsapp" ->
+            "WhatsApp Cloud API"
+
+        "whatsapp_channel" ->
+            "WhatsApp Channel"
+
+        other ->
+            other
 
 
 embedSnippet : OutputChannel -> String
@@ -176,49 +371,71 @@ embedSnippet output =
         ]
 
 
-view : Model -> Html Msg
-view model =
+view : Bootstrap -> Model -> Html Msg
+view bootstrap model =
+    let
+        isAdmin =
+            bootstrap.user |> Maybe.map .isAdmin |> Maybe.withDefault False
+
+        allAccounts =
+            RemoteData.withDefault [] model.accounts
+    in
     div [ class "page-wrap" ]
         [ Ui.pageHeader
-            "Outputs"
-            "Write-only email publication lists with drop-in Turnstile signup forms."
-            [ button [ type_ "button", class "btn btn-primary", onClick ToggleForm ]
-                [ text
-                    (if model.showForm then
-                        "Cancel"
+            "Subscriber Lists"
+            (if bootstrap.whatsappEnabled then
+                "Each subscriber list holds the people you can reach across Email, WhatsApp Cloud API, and WhatsApp Channels."
 
-                     else
-                        "New Output"
-                    )
+             else
+                "Each subscriber list holds the people you can reach, its sender accounts, and its signup form."
+            )
+            (if isAdmin then
+                [ button [ type_ "button", class "btn btn-primary", onClick ToggleForm ]
+                    [ text
+                        (if model.showForm then
+                            "Cancel"
+
+                         else
+                            "New Subscriber List"
+                        )
+                    ]
                 ]
-            ]
+
+             else
+                []
+            )
         , case model.feedback of
             Just ( variant, message ) ->
                 Ui.alertBanner variant message (Just DismissFeedback)
 
             Nothing ->
                 text ""
-        , if model.showForm then
+        , if isAdmin && model.showForm then
             viewCreateForm model
 
           else
             text ""
-        , viewOutputsTable model
+        , viewOutputsTable isAdmin allAccounts model
+        , if isAdmin then
+            viewAccountsSection bootstrap.whatsappEnabled model
+
+          else
+            text ""
         ]
 
 
 viewCreateForm : Model -> Html Msg
 viewCreateForm model =
     div [ class "card" ]
-        [ h2 [] [ text "New Email Output" ]
+        [ h2 [] [ text "New Subscriber List" ]
         , form [ onSubmit SubmitCreate ]
             [ div [ class "form-grid" ]
                 [ div [ class "field" ]
                     [ label [] [ text "List Name" ]
-                    , input [ class "input", type_ "text", required True, placeholder "Weekly Dispatch", value model.name, onInput SetName ] []
+                    , input [ class "input", type_ "text", required True, placeholder "Weekly News", value model.name, onInput SetName ] []
                     ]
                 , div [ class "field" ]
-                    [ label [] [ text "From Email" ]
+                    [ label [] [ text "Default From Email" ]
                     , input [ class "input", type_ "email", required True, placeholder "hello@example.com", value model.fromEmail, onInput SetFromEmail ] []
                     ]
                 , div [ class "field" ]
@@ -230,7 +447,7 @@ viewCreateForm model =
                     ]
                 , div [ class "field" ]
                     [ label [] [ text "Description" ]
-                    , input [ class "input", type_ "text", placeholder "Weekly curated stories and updates", value model.description, onInput SetDescription ] []
+                    , input [ class "input", type_ "text", placeholder "Weekly news and events", value model.description, onInput SetDescription ] []
                     ]
                 ]
             , div [ class "form-actions" ]
@@ -241,7 +458,7 @@ viewCreateForm model =
                             "Creating…"
 
                          else
-                            "Create Output"
+                            "Create Subscriber List"
                         )
                     ]
                 ]
@@ -249,14 +466,14 @@ viewCreateForm model =
         ]
 
 
-viewOutputsTable : Model -> Html Msg
-viewOutputsTable model =
+viewOutputsTable : Bool -> List SenderAccount -> Model -> Html Msg
+viewOutputsTable isAdmin allAccounts model =
     case model.outputs of
         RemoteData.NotAsked ->
-            Ui.loadingCard "Loading outputs…"
+            Ui.loadingCard "Loading subscriber lists…"
 
         RemoteData.Loading ->
-            Ui.loadingCard "Loading outputs…"
+            Ui.loadingCard "Loading subscriber lists…"
 
         RemoteData.Failure err ->
             Ui.errorCard (Api.httpErrorToString err)
@@ -264,31 +481,34 @@ viewOutputsTable model =
         RemoteData.Success outputs ->
             div [ class "card" ]
                 [ if List.isEmpty outputs then
-                    Ui.emptyState "No email outputs yet. Create an output list to start collecting subscribers and publishing issues."
+                    Ui.emptyState "Create a subscriber list to collect subscribers and send campaigns."
 
                   else
                     div [ class "table-wrap" ]
                         [ table []
                             [ thead []
                                 [ tr []
-                                    [ th [] [ text "Output" ]
-                                    , th [] [ text "From" ]
+                                    [ th [] [ text "Subscriber List" ]
+                                    , th [] [ text "Channels" ]
                                     , th [] [ text "Opt-in" ]
                                     , th [] [ text "Subscribers" ]
                                     , th [] [ text "Actions" ]
                                     ]
                                 ]
-                            , tbody [] (List.concatMap (viewOutputRows model) outputs)
+                            , tbody [] (List.concatMap (viewOutputRows isAdmin allAccounts model) outputs)
                             ]
                         ]
                 ]
 
 
-viewOutputRows : Model -> OutputChannel -> List (Html Msg)
-viewOutputRows model item =
+viewOutputRows : Bool -> List SenderAccount -> Model -> OutputChannel -> List (Html Msg)
+viewOutputRows isAdmin allAccounts model item =
     let
         isOpen =
             model.snippetOutputId == Just item.id
+
+        isChannelsOpen =
+            model.channelsOutputId == Just item.id
 
         snippet =
             embedSnippet item
@@ -305,12 +525,35 @@ viewOutputRows model item =
               else
                 p [ class "muted small" ] [ text item.description ]
             ]
-        , td [ class "mono small" ] [ text item.fromEmail ]
+        , td []
+            [ if List.isEmpty item.accounts then
+                span [ class "mono small muted" ] [ text item.fromEmail ]
+
+              else
+                div [ class "row-actions" ]
+                    (List.map
+                        (\a -> Ui.badge "badge-ok" (channelLabel a.channel ++ " · " ++ a.displayAddress))
+                        item.accounts
+                    )
+            ]
         , td [] [ Ui.badge "" item.optin ]
-        , td [] [ span [ class "mono" ] [ text (String.fromInt item.subscriberCount) ] ]
+        , td [] [ span [ class "mono" ] [ text (item.subscriberCount |> Maybe.map String.fromInt |> Maybe.withDefault "—") ] ]
         , td []
             [ div [ class "row-actions" ]
-                [ button [ type_ "button", class "btn btn-sm", onClick (ToggleSnippet item.id) ]
+                [ if isAdmin then
+                    button [ type_ "button", class "btn btn-sm", onClick (ToggleChannels item.id) ]
+                        [ text
+                            (if isChannelsOpen then
+                                "Hide Channels"
+
+                             else
+                                "Channels"
+                            )
+                        ]
+
+                  else
+                    text ""
+                , button [ type_ "button", class "btn btn-sm", onClick (ToggleSnippet item.id) ]
                     [ text
                         (if isOpen then
                             "Hide Embed"
@@ -319,16 +562,52 @@ viewOutputRows model item =
                             "Embed HTML"
                         )
                     ]
-                , button [ type_ "button", class "btn btn-sm btn-danger", onClick (DeleteOutput item.id) ] [ text "Delete" ]
+                , if isAdmin then
+                    button [ type_ "button", class "btn btn-sm btn-danger", onClick (DeleteOutput item.id) ] [ text "Delete" ]
+
+                  else
+                    text ""
                 ]
             ]
         ]
-        :: (if isOpen then
+        :: (if isAdmin && isChannelsOpen then
+                [ tr []
+                    [ td [ Html.Attributes.colspan 5 ]
+                        [ div [ class "preview-panel" ]
+                            [ h3 [] [ text ("Delivery channels for " ++ item.name) ]
+                            , if List.isEmpty allAccounts then
+                                p [ class "muted small" ] [ text "Add a Sender Account below (Email, WhatsApp Cloud API, or WhatsApp Channel) to attach it here." ]
+
+                              else
+                                div [ class "check-group" ]
+                                    (List.map
+                                        (\acct ->
+                                            label [ class "check-label" ]
+                                                [ input
+                                                    [ type_ "checkbox"
+                                                    , checked (List.member acct.id item.accountIds)
+                                                    , onCheck (\_ -> ToggleOutputAccount item acct.id)
+                                                    ]
+                                                    []
+                                                , span [] [ text (acct.name ++ " (" ++ channelLabel acct.channel ++ " · " ++ acct.displayAddress ++ ")") ]
+                                                ]
+                                        )
+                                        allAccounts
+                                    )
+                            ]
+                        ]
+                    ]
+                ]
+
+            else
+                []
+           )
+        ++ (if isOpen then
                 [ tr []
                     [ td [ Html.Attributes.colspan 5 ]
                         [ div [ class "preview-panel" ]
                             [ div [ class "card-header" ]
-                                [ span [ class "small muted" ] [ text "Drop-in signup form (replace https://news.example.com with your GossipGirl URL)" ]
+                                [ span [ class "small muted" ] [ text "Replace https://news.example.com with your GossipGirl URL before adding this form to your site." ]
                                 , button [ type_ "button", class "btn btn-sm btn-primary", onClick (CopySnippet item.id snippet) ]
                                     [ text
                                         (if isCopied then
@@ -348,3 +627,207 @@ viewOutputRows model item =
             else
                 []
            )
+
+
+viewAccountsSection : Bool -> Model -> Html Msg
+viewAccountsSection whatsappEnabled model =
+    div [ class "card", Html.Attributes.style "margin-top" "20px" ]
+        [ div [ class "card-header" ]
+            [ div []
+                [ h2 [] [ text "Sender Accounts" ]
+                , p [ class "muted small" ]
+                    [ text
+                        (if whatsappEnabled then
+                            "Configure Email, WhatsApp Cloud API, and WhatsApp Channel accounts, then attach them to any Subscriber List."
+
+                         else
+                            "Configure Email sender accounts and attach them to any Subscriber List."
+                        )
+                    ]
+                ]
+            , button [ type_ "button", class "btn btn-primary", onClick ToggleAccountForm ]
+                [ text
+                    (if model.showAccountForm then
+                        "Cancel"
+
+                     else
+                        "Add Sender Account"
+                    )
+                ]
+            ]
+        , if model.showAccountForm then
+            viewAccountForm whatsappEnabled model
+
+          else
+            text ""
+        , case model.accounts of
+            RemoteData.NotAsked ->
+                text ""
+
+            RemoteData.Loading ->
+                p [ class "muted small" ] [ text "Loading sender accounts…" ]
+
+            RemoteData.Failure err ->
+                Ui.errorCard (Api.httpErrorToString err)
+
+            RemoteData.Success accts ->
+                if List.isEmpty accts then
+                    Ui.emptyState "No sender accounts yet."
+
+                else
+                    div [ class "table-wrap" ]
+                        [ table []
+                            [ thead []
+                                [ tr []
+                                    [ th [] [ text "Name" ]
+                                    , th [] [ text "Channel" ]
+                                    , th [] [ text "Address / ID" ]
+                                    , th [] [ text "Mode" ]
+                                    , th [] [ text "Actions" ]
+                                    ]
+                                ]
+                            , tbody []
+                                (List.map
+                                    (\a ->
+                                        tr []
+                                            [ td [] [ text a.name ]
+                                            , td [] [ Ui.badge "" (channelLabel a.channel) ]
+                                            , td [ class "mono small" ]
+                                                [ text
+                                                    (if String.isEmpty a.displayAddress then
+                                                        a.externalId
+
+                                                     else
+                                                        a.displayAddress
+                                                    )
+                                                ]
+                                            , td [] [ Ui.badge "" a.deliveryMode ]
+                                            , td []
+                                                [ button [ type_ "button", class "btn btn-sm btn-danger", onClick (DeleteAccount a.id) ] [ text "Delete" ] ]
+                                            ]
+                                    )
+                                    accts
+                                )
+                            ]
+                        ]
+        ]
+
+
+viewAccountForm : Bool -> Model -> Html Msg
+viewAccountForm whatsappEnabled model =
+    form [ onSubmit SubmitCreateAccount, Html.Attributes.style "margin-bottom" "16px" ]
+        [ div [ class "form-grid" ]
+            [ div [ class "field" ]
+                [ label [] [ text "Account Name" ]
+                , input [ class "input", type_ "text", required True, placeholder "Newsletter Sender", value model.acctName, onInput SetAcctName ] []
+                ]
+            , div [ class "field" ]
+                [ label [] [ text "Channel" ]
+                , select [ class "select", onInput SetAcctChannel ]
+                    (option [ value "email", selected (model.acctChannel == "email") ] [ text "Email (Cloudflare Email Service)" ]
+                        :: (if whatsappEnabled then
+                                [ option [ value "whatsapp", selected (model.acctChannel == "whatsapp") ] [ text "WhatsApp Cloud API (1:1 subscribers)" ]
+                                , option [ value "whatsapp_channel", selected (model.acctChannel == "whatsapp_channel") ] [ text "WhatsApp Channel (broadcast)" ]
+                                ]
+
+                            else
+                                []
+                           )
+                    )
+                ]
+            , div [ class "field" ]
+                [ label []
+                    [ text
+                        (case model.acctChannel of
+                            "email" ->
+                                "From Email"
+
+                            "whatsapp" ->
+                                "Display Phone Number"
+
+                            _ ->
+                                "Channel Name / Invite URL"
+                        )
+                    ]
+                , input
+                    [ class "input"
+                    , type_ "text"
+                    , required (model.acctChannel == "email")
+                    , placeholder
+                        (case model.acctChannel of
+                            "email" ->
+                                "news@example.com"
+
+                            "whatsapp" ->
+                                "+91 98765 43210"
+
+                            _ ->
+                                "Events Updates Channel"
+                        )
+                    , value model.acctDisplayAddress
+                    , onInput SetAcctDisplayAddress
+                    ]
+                    []
+                ]
+            , if model.acctChannel /= "email" then
+                div [ class "field" ]
+                    [ label []
+                        [ text
+                            (if model.acctChannel == "whatsapp" then
+                                "Meta Phone Number ID"
+
+                             else
+                                "WhatsApp Channel ID"
+                            )
+                        ]
+                    , input [ class "input", type_ "text", required True, placeholder "123456789012345", value model.acctExternalId, onInput SetAcctExternalId ] []
+                    ]
+
+              else
+                text ""
+            , if model.acctChannel == "whatsapp" then
+                div [ class "field" ]
+                    [ label [] [ text "WABA ID (optional)" ]
+                    , input [ class "input", type_ "text", placeholder "WhatsApp Business Account ID", value model.acctWabaId, onInput SetAcctWabaId ] []
+                    ]
+
+              else
+                text ""
+            , if model.acctChannel == "whatsapp" then
+                div [ class "field" ]
+                    [ label [] [ text "Default Template Name (optional)" ]
+                    , input [ class "input", type_ "text", placeholder "weekly_digest", value model.acctTemplateName, onInput SetAcctTemplateName ] []
+                    ]
+
+              else
+                text ""
+            , if model.acctChannel == "whatsapp_channel" then
+                div [ class "field" ]
+                    [ label [] [ text "Channel API Base URL" ]
+                    , input [ class "input", type_ "url", placeholder "https://wa-gateway.example.com/api", value model.acctApiBase, onInput SetAcctApiBase ] []
+                    ]
+
+              else
+                text ""
+            , if model.acctChannel /= "email" then
+                div [ class "field" ]
+                    [ label [] [ text "Access Token (encrypted; optional if platform token is set)" ]
+                    , input [ class "input", type_ "password", placeholder "EAA...", value model.acctSecret, onInput SetAcctSecret ] []
+                    ]
+
+              else
+                text ""
+            ]
+        , div [ class "form-actions" ]
+            [ button [ type_ "button", class "btn", onClick ToggleAccountForm ] [ text "Cancel" ]
+            , button [ type_ "submit", class "btn btn-primary", disabled model.savingAccount ]
+                [ text
+                    (if model.savingAccount then
+                        "Saving…"
+
+                     else
+                        "Save Account"
+                    )
+                ]
+            ]
+        ]

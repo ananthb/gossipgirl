@@ -7,6 +7,10 @@ license = "AGPL-3.0-only"
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+default = []
+whatsapp = []
+
 [dependencies]
 worker = { version = "0.9", features = ["d1", "queue"] }
 serde = { version = "1", features = ["derive"] }

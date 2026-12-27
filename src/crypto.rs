@@ -45,6 +45,25 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> Result<[u8; 32]> {
     Ok(arr)
 }
 
+/// Verify Meta webhook `X-Hub-Signature-256: sha256=<hex>` in constant time.
+/// Fails closed when `app_secret` is empty or the header is malformed.
+#[cfg_attr(not(feature = "whatsapp"), allow(dead_code))]
+pub fn verify_meta_signature(app_secret: &str, signature_header: &str, body: &[u8]) -> bool {
+    if app_secret.is_empty() {
+        return false;
+    }
+    let Some(hex_sig) = signature_header.trim().strip_prefix("sha256=") else {
+        return false;
+    };
+    let Some(provided) = hex_decode(hex_sig) else {
+        return false;
+    };
+    let Ok(expected) = hmac_sha256(app_secret.as_bytes(), body) else {
+        return false;
+    };
+    provided.len() == expected.len() && provided.as_slice().ct_eq(&expected).unwrap_u8() == 1
+}
+
 /// Sign a subscription action token as `<b64url(payload)>.<b64url(hmac)>`.
 pub fn sign_token(
     secret: &[u8],

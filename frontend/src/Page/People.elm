@@ -5,8 +5,8 @@ module Page.People exposing (Model, Msg, Tab(..), init, load, update, view)
 
 import Api
 import Dict exposing (Dict)
-import Html exposing (Html, button, div, form, h2, h3, input, label, p, span, table, tbody, td, text, th, thead, tr)
-import Html.Attributes exposing (checked, class, disabled, placeholder, required, type_, value)
+import Html exposing (Html, button, div, form, h2, h3, input, label, option, p, select, span, table, tbody, td, text, th, thead, tr)
+import Html.Attributes exposing (checked, class, disabled, placeholder, required, selected, type_, value)
 import Html.Events exposing (onCheck, onClick, onInput, onSubmit)
 import Http
 import RemoteData exposing (WebData)
@@ -22,11 +22,13 @@ type Tab
 type alias Model =
     { activeTab : Tab
     , subscribers : WebData (List Subscriber)
+    , listFilter : String
     , users : WebData (List TeamUser)
     , inputs : WebData (List InputSource)
     , outputs : WebData (List OutputChannel)
     , showAddSubscriber : Bool
     , subEmail : String
+    , subWhatsapp : String
     , subName : String
     , subOutputIds : List String
     , savingSub : Bool
@@ -38,23 +40,28 @@ type alias Model =
 
 type Msg
     = SelectTab Tab
-    | GotSubscribers (Result Http.Error (List Subscriber))
+    | FilterList String
+    | GotSubscribers String (Result Http.Error (List Subscriber))
     | GotUsers (Result Http.Error (List TeamUser))
     | GotInputs (Result Http.Error (List InputSource))
     | GotOutputs (Result Http.Error (List OutputChannel))
     | ToggleAddSubscriber
     | SetSubEmail String
+    | SetSubWhatsapp String
     | SetSubName String
     | ToggleSubOutput String
     | SubmitAddSubscriber
     | CreatedSubscriber (Result Http.Error Subscriber)
+    | Unsubscribe String String
+    | Unsubscribed (Result Http.Error ())
     | DeleteSubscriber String
     | DeletedSubscriber String (Result Http.Error ())
     | ToggleInputRead String String
     | ToggleOutputDraft String String
     | ToggleOutputPublish String String
+    | ToggleSubscribers String String
     | SaveUserPermissions String
-    | SavedUserPermissions (Result Http.Error TeamUser)
+    | SavedUserPermissions String (Result Http.Error Permissions)
     | DismissFeedback
 
 
@@ -62,11 +69,13 @@ init : Model
 init =
     { activeTab = SubscribersTab
     , subscribers = RemoteData.NotAsked
+    , listFilter = ""
     , users = RemoteData.NotAsked
     , inputs = RemoteData.NotAsked
     , outputs = RemoteData.NotAsked
     , showAddSubscriber = False
     , subEmail = ""
+    , subWhatsapp = ""
     , subName = ""
     , subOutputIds = []
     , savingSub = False
@@ -95,7 +104,7 @@ load isAdmin model =
                 model.users
       }
     , Cmd.batch
-        ([ Api.getSubscribers GotSubscribers
+        ([ Api.getSubscribers model.listFilter (GotSubscribers model.listFilter)
          , Api.getOutputs GotOutputs
          ]
             ++ (if isAdmin then
@@ -116,8 +125,17 @@ update msg model =
         SelectTab tab ->
             ( { model | activeTab = tab, feedback = Nothing }, Cmd.none )
 
-        GotSubscribers res ->
-            ( { model | subscribers = RemoteData.fromResult res }, Cmd.none )
+        FilterList outputId ->
+            ( { model | listFilter = outputId, subscribers = RemoteData.Loading }
+            , Api.getSubscribers outputId (GotSubscribers outputId)
+            )
+
+        GotSubscribers outputId res ->
+            if outputId == model.listFilter then
+                ( { model | subscribers = RemoteData.fromResult res }, Cmd.none )
+
+            else
+                ( model, Cmd.none )
 
         GotUsers res ->
             let
@@ -150,6 +168,9 @@ update msg model =
         SetSubEmail v ->
             ( { model | subEmail = v }, Cmd.none )
 
+        SetSubWhatsapp v ->
+            ( { model | subWhatsapp = v }, Cmd.none )
+
         SetSubName v ->
             ( { model | subName = v }, Cmd.none )
 
@@ -160,6 +181,7 @@ update msg model =
             ( { model | savingSub = True, feedback = Nothing }
             , Api.createSubscriber
                 { email = String.trim model.subEmail
+                , whatsapp = String.trim model.subWhatsapp
                 , name = String.trim model.subName
                 , outputIds = model.subOutputIds
                 }
@@ -167,20 +189,42 @@ update msg model =
             )
 
         CreatedSubscriber (Ok created) ->
+            let
+                labelText =
+                    if not (String.isEmpty created.email) then
+                        created.email
+
+                    else
+                        created.whatsapp
+            in
             ( { model
-                | subscribers = RemoteData.map (\xs -> created :: xs) model.subscribers
+                | subscribers = RemoteData.Loading
                 , savingSub = False
                 , showAddSubscriber = False
                 , subEmail = ""
+                , subWhatsapp = ""
                 , subName = ""
                 , subOutputIds = []
-                , feedback = Just ( "alert-ok", "Subscriber " ++ created.email ++ " added." )
+                , feedback = Just ( "alert-ok", "Saved " ++ labelText ++ "." )
               }
-            , Cmd.none
+            , Api.getSubscribers model.listFilter (GotSubscribers model.listFilter)
             )
 
         CreatedSubscriber (Err err) ->
             ( { model | savingSub = False, feedback = Just ( "alert-bad", Api.httpErrorToString err ) }, Cmd.none )
+
+        Unsubscribe subscriberId outputId ->
+            ( { model | feedback = Nothing }
+            , Api.unsubscribe subscriberId outputId Unsubscribed
+            )
+
+        Unsubscribed (Ok ()) ->
+            ( { model | feedback = Just ( "alert-ok", "Subscriber removed from the subscriber list." ) }
+            , Api.getSubscribers model.listFilter (GotSubscribers model.listFilter)
+            )
+
+        Unsubscribed (Err err) ->
+            ( { model | feedback = Just ( "alert-bad", Api.httpErrorToString err ) }, Cmd.none )
 
         DeleteSubscriber id ->
             ( { model | feedback = Nothing }
@@ -228,6 +272,16 @@ update msg model =
             , Cmd.none
             )
 
+        ToggleSubscribers userId outputId ->
+            ( { model
+                | editedPerms =
+                    updatePermsDict userId
+                        (\p -> { p | subscriberManageIds = Ui.toggleMember outputId p.subscriberManageIds })
+                        model.editedPerms
+              }
+            , Cmd.none
+            )
+
         SaveUserPermissions userId ->
             let
                 perms =
@@ -235,31 +289,31 @@ update msg model =
                         |> Maybe.withDefault Types.emptyPermissions
             in
             ( { model | savingUserId = Just userId, feedback = Nothing }
-            , Api.updateUserPermissions userId perms SavedUserPermissions
+            , Api.updateUserPermissions userId perms (SavedUserPermissions userId)
             )
 
-        SavedUserPermissions (Ok updated) ->
+        SavedUserPermissions userId (Ok permissions) ->
             ( { model
                 | savingUserId = Nothing
                 , users =
                     RemoteData.map
                         (List.map
                             (\u ->
-                                if u.id == updated.id then
-                                    updated
+                                if u.id == userId then
+                                    { u | permissions = permissions }
 
                                 else
                                     u
                             )
                         )
                         model.users
-                , editedPerms = Dict.insert updated.id updated.permissions model.editedPerms
-                , feedback = Just ( "alert-ok", "Updated permissions for " ++ updated.email ++ "." )
+                , editedPerms = Dict.insert userId permissions model.editedPerms
+                , feedback = Just ( "alert-ok", "Permissions saved." )
               }
             , Cmd.none
             )
 
-        SavedUserPermissions (Err err) ->
+        SavedUserPermissions _ (Err err) ->
             ( { model | savingUserId = Nothing, feedback = Just ( "alert-bad", Api.httpErrorToString err ) }, Cmd.none )
 
         DismissFeedback ->
@@ -280,12 +334,16 @@ view bootstrap model =
     let
         isAdmin =
             bootstrap.user |> Maybe.map .isAdmin |> Maybe.withDefault False
+
+        lists =
+            RemoteData.withDefault [] model.outputs
+                |> List.filter (\o -> isAdmin || List.member o.id bootstrap.permissions.subscriberManageIds)
     in
     div [ class "page-wrap" ]
         [ Ui.pageHeader
             "People"
-            "Manage newsletter subscribers and editorial team permissions."
-            (if model.activeTab == SubscribersTab then
+            "Manage subscribers and team permissions."
+            (if model.activeTab == SubscribersTab && not (List.isEmpty lists) then
                 [ button [ type_ "button", class "btn btn-primary", onClick ToggleAddSubscriber ]
                     [ text
                         (if model.showAddSubscriber then
@@ -304,7 +362,7 @@ view bootstrap model =
             ([ button
                 [ type_ "button"
                 , class
-                    (if model.activeTab == SubscribersTab then
+                    (if model.activeTab == SubscribersTab && not (List.isEmpty lists) then
                         "tab is-active"
 
                      else
@@ -341,7 +399,11 @@ view bootstrap model =
                 text ""
         , case model.activeTab of
             SubscribersTab ->
-                viewSubscribers model
+                if isAdmin || not (List.isEmpty bootstrap.permissions.subscriberManageIds) then
+                    viewSubscribers isAdmin bootstrap.whatsappEnabled lists model
+
+                else
+                    Ui.emptyState "You need subscriber access to a subscriber list."
 
             TeamTab ->
                 if isAdmin then
@@ -352,11 +414,9 @@ view bootstrap model =
         ]
 
 
-viewSubscribers : Model -> Html Msg
-viewSubscribers model =
+viewSubscribers : Bool -> Bool -> List OutputChannel -> Model -> Html Msg
+viewSubscribers isAdmin whatsappEnabled outputs model =
     let
-        outputs =
-            RemoteData.withDefault [] model.outputs
 
         outputName oid =
             outputs
@@ -366,23 +426,48 @@ viewSubscribers model =
                 |> Maybe.withDefault oid
     in
     div []
-        [ if model.showAddSubscriber then
+        [ div [ class "field" ]
+            [ label []
+                [ text "Subscriber list"
+                , select [ class "select", onInput FilterList ]
+                    (option [ value "", selected (model.listFilter == "") ] [ text "All subscriber lists" ]
+                        :: List.map (\o -> option [ value o.id, selected (model.listFilter == o.id) ] [ text o.name ]) outputs
+                    )
+                ]
+            ]
+        , if model.showAddSubscriber then
             div [ class "card", Html.Attributes.style "margin-bottom" "16px" ]
                 [ h2 [] [ text "Add Subscriber" ]
                 , form [ onSubmit SubmitAddSubscriber ]
                     [ div [ class "form-grid" ]
                         [ div [ class "field" ]
-                            [ label [] [ text "Email" ]
-                            , input [ class "input", type_ "email", required True, placeholder "reader@example.com", value model.subEmail, onInput SetSubEmail ] []
+                            [ label []
+                                [ text
+                                    (if whatsappEnabled then
+                                        "Email (optional if WhatsApp set)"
+
+                                     else
+                                        "Email"
+                                    )
+                                ]
+                            , input [ class "input", type_ "email", required (not whatsappEnabled), placeholder "reader@example.com", value model.subEmail, onInput SetSubEmail ] []
                             ]
+                        , if whatsappEnabled then
+                            div [ class "field" ]
+                                [ label [] [ text "WhatsApp (optional, E.164)" ]
+                                , input [ class "input", type_ "tel", placeholder "+919876543210", value model.subWhatsapp, onInput SetSubWhatsapp ] []
+                                ]
+
+                          else
+                            text ""
                         , div [ class "field" ]
                             [ label [] [ text "Name (optional)" ]
                             , input [ class "input", type_ "text", placeholder "Alex Reader", value model.subName, onInput SetSubName ] []
                             ]
                         , div [ class "field field-full" ]
-                            [ label [] [ text "Subscribed Outputs" ]
+                            [ label [] [ text "Subscriber Lists" ]
                             , if List.isEmpty outputs then
-                                p [ class "muted small" ] [ text "No outputs available yet." ]
+                                p [ class "muted small" ] [ text "No subscriber lists yet." ]
 
                               else
                                 div [ class "check-group" ]
@@ -404,7 +489,15 @@ viewSubscribers model =
                         ]
                     , div [ class "form-actions" ]
                         [ button [ type_ "button", class "btn", onClick ToggleAddSubscriber ] [ text "Cancel" ]
-                        , button [ type_ "submit", class "btn btn-primary", disabled model.savingSub ]
+                        , button
+                            [ type_ "submit"
+                            , class "btn btn-primary"
+                            , disabled
+                                (model.savingSub
+                                    || List.isEmpty model.subOutputIds
+                                    || (String.isEmpty (String.trim model.subEmail) && String.isEmpty (String.trim model.subWhatsapp))
+                                )
+                            ]
                             [ text
                                 (if model.savingSub then
                                     "Adding…"
@@ -439,10 +532,10 @@ viewSubscribers model =
                             [ table []
                                 [ thead []
                                     [ tr []
-                                        [ th [] [ text "Email" ]
+                                        [ th [] [ text "Contact" ]
                                         , th [] [ text "Name" ]
                                         , th [] [ text "Status" ]
-                                        , th [] [ text "Outputs" ]
+                                        , th [] [ text "Subscriber Lists" ]
                                         , th [] [ text "Actions" ]
                                         ]
                                     ]
@@ -450,11 +543,22 @@ viewSubscribers model =
                                     (List.map
                                         (\s ->
                                             tr []
-                                                [ td [ class "mono small" ] [ text s.email ]
+                                                [ td [ class "mono small" ]
+                                                    [ if not (String.isEmpty s.email) then
+                                                        div [] [ text s.email ]
+
+                                                      else
+                                                        text ""
+                                                    , if not (String.isEmpty s.whatsapp) then
+                                                        div [ class "muted" ] [ text ("WA: " ++ s.whatsapp) ]
+
+                                                      else
+                                                        text ""
+                                                    ]
                                                 , td [] [ text s.name ]
                                                 , td []
                                                     [ Ui.badge
-                                                        (if s.status == "confirmed" then
+                                                        (if s.status == "enabled" then
                                                             "badge-ok"
 
                                                          else
@@ -464,10 +568,33 @@ viewSubscribers model =
                                                     ]
                                                 , td []
                                                     [ div [ class "row-actions" ]
-                                                        (List.map (\oid -> Ui.badge "" (outputName oid)) s.outputIds)
+                                                        (List.map
+                                                            (\sub ->
+                                                                Ui.badge "" (outputName sub.outputId ++ " · " ++ sub.status)
+                                                            )
+                                                            s.subscriptions
+                                                        )
                                                     ]
                                                 , td []
-                                                    [ button [ type_ "button", class "btn btn-sm btn-danger", onClick (DeleteSubscriber s.id) ] [ text "Delete" ] ]
+                                                    (List.filterMap
+                                                        (\sub ->
+                                                            if sub.status == "unsubscribed" then
+                                                                Nothing
+
+                                                            else
+                                                                Just
+                                                                    (button [ type_ "button", class "btn btn-sm", onClick (Unsubscribe s.id sub.outputId) ]
+                                                                        [ text ("Unsubscribe from " ++ outputName sub.outputId) ]
+                                                                    )
+                                                        )
+                                                        s.subscriptions
+                                                        ++ (if isAdmin then
+                                                                [ button [ type_ "button", class "btn btn-sm btn-danger", onClick (DeleteSubscriber s.id) ] [ text "Delete subscriber" ] ]
+
+                                                            else
+                                                                []
+                                                           )
+                                                    )
                                                 ]
                                         )
                                         subs
@@ -551,14 +678,14 @@ viewUserCard model inputs outputs user =
                 ]
             ]
         , if user.isAdmin then
-            p [ class "muted small" ] [ text "Administrators automatically have read, draft, and publish access to all inputs and outputs." ]
+            p [ class "muted small" ] [ text "Administrators can manage all feeds, campaigns and subscribers." ]
 
           else
             div [ class "grid-2" ]
                 [ div [ class "perm-matrix" ]
-                    [ h3 [] [ text "Inputs ", Ui.permBadge "read" ]
+                    [ h3 [] [ text "Feeds ", Ui.permBadge "read" ]
                     , if List.isEmpty inputs then
-                        p [ class "muted small" ] [ text "No inputs configured." ]
+                        p [ class "muted small" ] [ text "No feeds yet." ]
 
                       else
                         div [ class "perm-matrix" ]
@@ -589,9 +716,9 @@ viewUserCard model inputs outputs user =
                             )
                     ]
                 , div [ class "perm-matrix" ]
-                    [ h3 [] [ text "Outputs ", Ui.permBadge "draft", text " ", Ui.permBadge "publish" ]
+                    [ h3 [] [ text "Subscriber Lists" ]
                     , if List.isEmpty outputs then
-                        p [ class "muted small" ] [ text "No outputs configured." ]
+                        p [ class "muted small" ] [ text "No subscriber lists yet." ]
 
                       else
                         div [ class "perm-matrix" ]
@@ -608,6 +735,15 @@ viewUserCard model inputs outputs user =
                                                     ]
                                                     []
                                                 , Ui.permBadge "draft"
+                                                ]
+                                            , label [ class "check-label" ]
+                                                [ input
+                                                    [ type_ "checkbox"
+                                                    , checked (List.member out.id perms.subscriberManageIds)
+                                                    , onCheck (\_ -> ToggleSubscribers user.id out.id)
+                                                    ]
+                                                    []
+                                                , text "Manage subscribers"
                                                 ]
                                             , label [ class "check-label" ]
                                                 [ input

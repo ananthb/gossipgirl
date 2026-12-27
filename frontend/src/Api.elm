@@ -1,9 +1,11 @@
 module Api exposing
-    ( createDigest
+    ( createAccount
+    , createDigest
     , createInput
     , createIssue
     , createOutput
     , createSubscriber
+    , deleteAccount
     , deleteDigest
     , deleteInput
     , deleteIssue
@@ -11,6 +13,7 @@ module Api exposing
     , deleteSubscriber
     , devLogin
     , dryRunDigest
+    , getAccounts
     , getBootstrap
     , getDigests
     , getInputs
@@ -21,10 +24,12 @@ module Api exposing
     , httpErrorToString
     , logout
     , publishIssue
+    , setOutputAccounts
     , testInput
     , testSendIssue
     , updateIssue
     , updateUserPermissions
+    , unsubscribe
     )
 
 {-| HTTP client for the GossipGirl API.
@@ -35,6 +40,7 @@ Every mutation request (`POST`, `PUT`, `DELETE`) carries the
 -}
 
 import Http
+import Url
 import Json.Decode as D exposing (Decoder)
 import Json.Encode as E
 import Types
@@ -46,6 +52,7 @@ import Types
         , Issue
         , OutputChannel
         , Permissions
+        , SenderAccount
         , Subscriber
         , TeamUser
         , TestFetchResult
@@ -185,21 +192,22 @@ createInput payload toMsg =
     let
         fields =
             [ ( "name", E.string payload.name )
-            , ( "provider", E.string payload.provider )
-            , ( "base_url", E.string payload.baseUrl )
-            , ( "baseUrl", E.string payload.baseUrl )
-            , ( "repo", E.string payload.repo )
-            , ( "branch", E.string payload.branch )
-            , ( "content_glob", E.string payload.contentGlob )
-            , ( "contentGlob", E.string payload.contentGlob )
-            , ( "site_base_url", E.string payload.siteBaseUrl )
-            , ( "siteBaseUrl", E.string payload.siteBaseUrl )
+            , ( "config"
+              , E.object
+                    [ ( "provider", E.string payload.provider )
+                    , ( "apiBase", E.string payload.baseUrl )
+                    , ( "repo", E.string payload.repo )
+                    , ( "branch", E.string payload.branch )
+                    , ( "contentPaths", E.list E.string [ payload.contentGlob ] )
+                    , ( "siteBaseUrl", E.string payload.siteBaseUrl )
+                    ]
+              )
             ]
                 ++ (if String.isEmpty (String.trim payload.token) then
                         []
 
                     else
-                        [ ( "token", E.string (String.trim payload.token) ) ]
+                        [ ( "secret", E.string (String.trim payload.token) ) ]
                    )
     in
     mutateJson
@@ -258,9 +266,8 @@ createOutput payload toMsg =
                 (E.object
                     [ ( "name", E.string payload.name )
                     , ( "description", E.string payload.description )
-                    , ( "from_email", E.string payload.fromEmail )
                     , ( "fromEmail", E.string payload.fromEmail )
-                    , ( "optin", E.string payload.optin )
+                    , ( "doubleOptin", E.bool (payload.optin == "double") )
                     ]
                 )
         , decoder = Types.outputChannelDecoder
@@ -302,9 +309,7 @@ createIssue payload toMsg =
             Http.jsonBody
                 (E.object
                     [ ( "subject", E.string payload.subject )
-                    , ( "body_markdown", E.string payload.bodyMarkdown )
                     , ( "bodyMarkdown", E.string payload.bodyMarkdown )
-                    , ( "output_ids", E.list E.string payload.outputIds )
                     , ( "outputIds", E.list E.string payload.outputIds )
                     ]
                 )
@@ -330,9 +335,7 @@ updateIssue id payload toMsg =
             Http.jsonBody
                 (E.object
                     [ ( "subject", E.string payload.subject )
-                    , ( "body_markdown", E.string payload.bodyMarkdown )
                     , ( "bodyMarkdown", E.string payload.bodyMarkdown )
-                    , ( "output_ids", E.list E.string payload.outputIds )
                     , ( "outputIds", E.list E.string payload.outputIds )
                     ]
                 )
@@ -361,7 +364,7 @@ testSendIssue id email toMsg =
                 Http.jsonBody (E.object [])
 
             else
-                Http.jsonBody (E.object [ ( "email", E.string (String.trim email) ) ])
+                Http.jsonBody (E.object [ ( "to", E.string (String.trim email) ) ])
         , toMsg = toMsg
         }
 
@@ -372,7 +375,7 @@ publishIssue id toMsg =
         { method = "POST"
         , url = "/api/issues/" ++ id ++ "/publish"
         , body = Http.emptyBody
-        , decoder = Types.issueDecoder
+        , decoder = D.field "issue" Types.issueDecoder
         , toMsg = toMsg
         }
 
@@ -407,21 +410,13 @@ createDigest payload toMsg =
             Http.jsonBody
                 (E.object
                     [ ( "name", E.string payload.name )
-                    , ( "input_ids", E.list E.string payload.inputIds )
                     , ( "inputIds", E.list E.string payload.inputIds )
-                    , ( "output_ids", E.list E.string payload.outputIds )
                     , ( "outputIds", E.list E.string payload.outputIds )
-                    , ( "filter_mode", E.string payload.filterMode )
-                    , ( "filterMode", E.string payload.filterMode )
-                    , ( "upcoming_days", E.int payload.upcomingDays )
+                    , ( "windowMode", E.string payload.filterMode )
                     , ( "upcomingDays", E.int payload.upcomingDays )
-                    , ( "cron_schedule", E.string payload.cronSchedule )
-                    , ( "cronSchedule", E.string payload.cronSchedule )
-                    , ( "ai_enabled", E.bool payload.aiEnabled )
-                    , ( "aiEnabled", E.bool payload.aiEnabled )
-                    , ( "ai_prompt", E.string payload.aiPrompt )
-                    , ( "aiPrompt", E.string payload.aiPrompt )
-                    , ( "approval_mode", E.string payload.approvalMode )
+                    , ( "scheduleCron", E.string payload.cronSchedule )
+                    , ( "useAi", E.bool payload.aiEnabled )
+                    , ( "systemPrompt", E.string payload.aiPrompt )
                     , ( "approvalMode", E.string payload.approvalMode )
                     ]
                 )
@@ -455,13 +450,22 @@ dryRunDigest id toMsg =
 -- PEOPLE (SUBSCRIBERS & TEAM)
 
 
-getSubscribers : (Result Http.Error (List Subscriber) -> msg) -> Cmd msg
-getSubscribers toMsg =
-    getJson "/api/people/subscribers" (listOrWrapped "subscribers" Types.subscriberDecoder) toMsg
+getSubscribers : String -> (Result Http.Error (List Subscriber) -> msg) -> Cmd msg
+getSubscribers outputId toMsg =
+    let
+        query =
+            if String.isEmpty outputId then
+                ""
+
+            else
+                "?outputId=" ++ Url.percentEncode outputId
+    in
+    getJson ("/api/people/subscribers" ++ query) (listOrWrapped "subscribers" Types.subscriberDecoder) toMsg
 
 
 createSubscriber :
     { email : String
+    , whatsapp : String
     , name : String
     , outputIds : List String
     }
@@ -475,12 +479,91 @@ createSubscriber payload toMsg =
             Http.jsonBody
                 (E.object
                     [ ( "email", E.string payload.email )
+                    , ( "whatsapp", E.string payload.whatsapp )
                     , ( "name", E.string payload.name )
                     , ( "output_ids", E.list E.string payload.outputIds )
                     , ( "outputIds", E.list E.string payload.outputIds )
                     ]
                 )
         , decoder = Types.subscriberDecoder
+        , toMsg = toMsg
+        }
+
+
+-- SENDER ACCOUNTS (EMAIL, WHATSAPP CLOUD API, WHATSAPP CHANNELS)
+
+
+getAccounts : (Result Http.Error (List SenderAccount) -> msg) -> Cmd msg
+getAccounts toMsg =
+    getJson "/api/accounts" (listOrWrapped "accounts" Types.senderAccountDecoder) toMsg
+
+
+createAccount :
+    { name : String
+    , channel : String
+    , externalId : String
+    , displayAddress : String
+    , wabaId : String
+    , templateName : String
+    , apiBase : String
+    , secret : String
+    }
+    -> (Result Http.Error SenderAccount -> msg)
+    -> Cmd msg
+createAccount payload toMsg =
+    mutateJson
+        { method = "POST"
+        , url = "/api/accounts"
+        , body =
+            Http.jsonBody
+                (E.object
+                    [ ( "name", E.string payload.name )
+                    , ( "channel", E.string payload.channel )
+                    , ( "externalId", E.string payload.externalId )
+                    , ( "displayAddress", E.string payload.displayAddress )
+                    , ( "secret", E.string payload.secret )
+                    , ( "config"
+                      , E.object
+                            [ ( "wabaId", E.string payload.wabaId )
+                            , ( "templateName", E.string payload.templateName )
+                            , ( "templateLang", E.string "en" )
+                            , ( "apiBase", E.string payload.apiBase )
+                            ]
+                      )
+                    ]
+                )
+        , decoder = Types.senderAccountDecoder
+        , toMsg = toMsg
+        }
+
+
+deleteAccount : String -> (Result Http.Error () -> msg) -> Cmd msg
+deleteAccount id toMsg =
+    mutateWhatever
+        { method = "DELETE"
+        , url = "/api/accounts/" ++ Url.percentEncode id
+        , body = Http.emptyBody
+        , toMsg = toMsg
+        }
+
+
+setOutputAccounts : String -> List String -> (Result Http.Error (List SenderAccount) -> msg) -> Cmd msg
+setOutputAccounts outputId accountIds toMsg =
+    mutateJson
+        { method = "PUT"
+        , url = "/api/outputs/" ++ Url.percentEncode outputId ++ "/accounts"
+        , body = Http.jsonBody (E.object [ ( "accountIds", E.list E.string accountIds ) ])
+        , decoder = D.field "accounts" (D.list Types.senderAccountDecoder)
+        , toMsg = toMsg
+        }
+
+
+unsubscribe : String -> String -> (Result Http.Error () -> msg) -> Cmd msg
+unsubscribe subscriberId outputId toMsg =
+    mutateWhatever
+        { method = "DELETE"
+        , url = "/api/people/subscribers/" ++ Url.percentEncode subscriberId ++ "/subscriptions/" ++ Url.percentEncode outputId
+        , body = Http.emptyBody
         , toMsg = toMsg
         }
 
@@ -500,7 +583,7 @@ getUsers toMsg =
     getJson "/api/people/users" (listOrWrapped "users" Types.teamUserDecoder) toMsg
 
 
-updateUserPermissions : String -> Permissions -> (Result Http.Error TeamUser -> msg) -> Cmd msg
+updateUserPermissions : String -> Permissions -> (Result Http.Error Permissions -> msg) -> Cmd msg
 updateUserPermissions userId perms toMsg =
     mutateJson
         { method = "PUT"
@@ -509,13 +592,11 @@ updateUserPermissions userId perms toMsg =
             Http.jsonBody
                 (E.object
                     [ ( "inputReadIds", E.list E.string perms.inputReadIds )
-                    , ( "input_read_ids", E.list E.string perms.inputReadIds )
                     , ( "outputDraftIds", E.list E.string perms.outputDraftIds )
-                    , ( "output_draft_ids", E.list E.string perms.outputDraftIds )
                     , ( "outputPublishIds", E.list E.string perms.outputPublishIds )
-                    , ( "output_publish_ids", E.list E.string perms.outputPublishIds )
+                    , ( "subscriberManageIds", E.list E.string perms.subscriberManageIds )
                     ]
                 )
-        , decoder = Types.teamUserDecoder
+        , decoder = D.field "permissions" Types.permissionsDecoder
         , toMsg = toMsg
         }

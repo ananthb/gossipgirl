@@ -9,7 +9,7 @@ import Html.Attributes exposing (class, disabled, href, placeholder, rel, requir
 import Html.Events exposing (onClick, onInput, onSubmit)
 import Http
 import RemoteData exposing (WebData)
-import Types exposing (InputSource, TestFetchResult)
+import Types exposing (Bootstrap, InputSource, TestFetchResult)
 import Ui
 
 
@@ -60,8 +60,8 @@ init =
     , baseUrl = "https://api.github.com"
     , repo = ""
     , branch = "main"
-    , contentGlob = "content/posts/**/*.md"
-    , siteBaseUrl = "https://example.com"
+    , contentGlob = "content/posts"
+    , siteBaseUrl = ""
     , token = ""
     , saving = False
     , testingId = Nothing
@@ -148,7 +148,7 @@ update msg model =
                 , name = ""
                 , repo = ""
                 , token = ""
-                , feedback = Just ( "alert-ok", "Input source \"" ++ created.name ++ "\" created." )
+                , feedback = Just ( "alert-ok", "Feed \"" ++ created.name ++ "\" created." )
               }
             , Cmd.none
             )
@@ -180,7 +180,7 @@ update msg model =
 
                         Nothing ->
                             Nothing
-                , feedback = Just ( "alert-ok", "Input source deleted." )
+                , feedback = Just ( "alert-ok", "Feed deleted." )
               }
             , Cmd.none
             )
@@ -214,34 +214,43 @@ update msg model =
             ( { model | feedback = Nothing }, Cmd.none )
 
 
-view : Model -> Html Msg
-view model =
+view : Bootstrap -> Model -> Html Msg
+view bootstrap model =
+    let
+        isAdmin =
+            bootstrap.user |> Maybe.map .isAdmin |> Maybe.withDefault False
+    in
     div [ class "page-wrap" ]
         [ Ui.pageHeader
-            "Inputs"
-            "Read-only Hugo and Git content repositories scanned for newsletter digests."
-            [ button [ type_ "button", class "btn btn-primary", onClick ToggleForm ]
-                [ text
-                    (if model.showForm then
-                        "Cancel"
+            "Feeds"
+            "Connect a GitHub or Forgejo repository to pull posts and events into your digests."
+            (if isAdmin then
+                [ button [ type_ "button", class "btn btn-primary", onClick ToggleForm ]
+                    [ text
+                        (if model.showForm then
+                            "Cancel"
 
-                     else
-                        "Add Input"
-                    )
+                         else
+                            "Add Feed"
+                        )
+                    ]
                 ]
-            ]
+
+             else
+                []
+            )
         , case model.feedback of
             Just ( variant, message ) ->
                 Ui.alertBanner variant message (Just DismissFeedback)
 
             Nothing ->
                 text ""
-        , if model.showForm then
+        , if isAdmin && model.showForm then
             viewCreateForm model
 
           else
             text ""
-        , viewInputsTable model
+        , viewInputsTable isAdmin model
         , case model.testResult of
             Just res ->
                 viewTestResult res
@@ -254,7 +263,7 @@ view model =
 viewCreateForm : Model -> Html Msg
 viewCreateForm model =
     div [ class "card" ]
-        [ h2 [] [ text "New Git / Hugo Input" ]
+        [ h2 [] [ text "New Feed" ]
         , form [ onSubmit SubmitCreate ]
             [ div [ class "form-grid" ]
                 [ div [ class "field" ]
@@ -281,15 +290,15 @@ viewCreateForm model =
                     , input [ class "input", type_ "text", required True, placeholder "main", value model.branch, onInput SetBranch ] []
                     ]
                 , div [ class "field" ]
-                    [ label [] [ text "Content Glob" ]
-                    , input [ class "input mono", type_ "text", required True, placeholder "content/posts/**/*.md", value model.contentGlob, onInput SetContentGlob ] []
+                    [ label [] [ text "Content Folder" ]
+                    , input [ class "input mono", type_ "text", required True, placeholder "content/posts", value model.contentGlob, onInput SetContentGlob ] []
                     ]
                 , div [ class "field" ]
                     [ label [] [ text "Public Site Base URL" ]
                     , input [ class "input", type_ "url", required True, placeholder "https://example.com", value model.siteBaseUrl, onInput SetSiteBaseUrl ] []
                     ]
                 , div [ class "field" ]
-                    [ label [] [ text "Access Token (optional, read-only)" ]
+                    [ label [] [ text "Access Token (optional)" ]
                     , input [ class "input", type_ "password", placeholder "Optional token for private repos", value model.token, onInput SetToken ] []
                     ]
                 ]
@@ -301,7 +310,7 @@ viewCreateForm model =
                             "Saving…"
 
                          else
-                            "Create Input"
+                            "Create Feed"
                         )
                     ]
                 ]
@@ -309,14 +318,14 @@ viewCreateForm model =
         ]
 
 
-viewInputsTable : Model -> Html Msg
-viewInputsTable model =
+viewInputsTable : Bool -> Model -> Html Msg
+viewInputsTable isAdmin model =
     case model.inputs of
         RemoteData.NotAsked ->
-            Ui.loadingCard "Loading inputs…"
+            Ui.loadingCard "Loading feeds…"
 
         RemoteData.Loading ->
-            Ui.loadingCard "Loading inputs…"
+            Ui.loadingCard "Loading feeds…"
 
         RemoteData.Failure err ->
             Ui.errorCard (Api.httpErrorToString err)
@@ -324,28 +333,28 @@ viewInputsTable model =
         RemoteData.Success inputs ->
             div [ class "card" ]
                 [ if List.isEmpty inputs then
-                    Ui.emptyState "No inputs configured yet. Add a GitHub or Forgejo repository to start fetching content."
+                    Ui.emptyState "Add a feed to start collecting posts and events."
 
                   else
                     div [ class "table-wrap" ]
                         [ table []
                             [ thead []
                                 [ tr []
-                                    [ th [] [ text "Input" ]
+                                    [ th [] [ text "Feed" ]
                                     , th [] [ text "Provider" ]
-                                    , th [] [ text "Repository & Glob" ]
+                                    , th [] [ text "Repository & Folder" ]
                                     , th [] [ text "Site URL" ]
                                     , th [] [ text "Actions" ]
                                     ]
                                 ]
-                            , tbody [] (List.map (viewInputRow model.testingId) inputs)
+                            , tbody [] (List.map (viewInputRow isAdmin model.testingId) inputs)
                             ]
                         ]
                 ]
 
 
-viewInputRow : Maybe String -> InputSource -> Html Msg
-viewInputRow testingId item =
+viewInputRow : Bool -> Maybe String -> InputSource -> Html Msg
+viewInputRow isAdmin testingId item =
     let
         isTesting =
             testingId == Just item.id
@@ -388,6 +397,7 @@ viewInputRow testingId item =
                 , button
                     [ type_ "button"
                     , class "btn btn-sm btn-danger"
+                    , disabled (not isAdmin)
                     , onClick (DeleteInput item.id)
                     ]
                     [ text "Delete" ]

@@ -5,7 +5,9 @@ use serde::Serialize;
 use worker::*;
 
 use crate::crypto::decrypt_secret;
-use crate::db::{js_i64, js_opt_str, row_opt_str, row_str};
+use crate::db::{
+    js_i64, js_opt_str, output_ids, row_bool, row_i64, row_opt_str, row_str, target_statements,
+};
 use crate::helpers::{env_opt, generate_id, is_dev_mode, now_iso};
 use crate::inputs::fetch_input_items;
 use crate::inputs::hugo_git::filter_items;
@@ -14,13 +16,18 @@ use crate::types::ContentItem;
 
 pub const DEFAULT_AI_MODEL: &str = "@cf/meta/llama-4-scout-17b-16e-instruct";
 
+pub const DIGEST_QUERY: &str = "
+    SELECT d.*, (SELECT json_group_array(output_id)
+                 FROM digest_outputs WHERE digest_id = d.id) AS output_ids_json
+    FROM digests d";
+
 /// Digest row fields required by the consolidator.
 #[derive(Clone, Debug)]
 pub struct DigestRecord {
     pub id: String,
     pub name: String,
     pub input_ids: Vec<String>,
-    pub output_id: String,
+    pub output_ids: Vec<String>,
     pub window_mode: String,
     pub upcoming_days: i64,
     pub use_ai: bool,
@@ -28,6 +35,26 @@ pub struct DigestRecord {
     pub approval_mode: String,
     pub subject_template: String,
     pub last_run_at: Option<String>,
+    pub updated_at: String,
+}
+
+impl DigestRecord {
+    pub fn from_row(row: &serde_json::Value) -> Result<Self> {
+        Ok(Self {
+            id: row_str(row, "id"),
+            name: row_str(row, "name"),
+            input_ids: serde_json::from_str(&row_str(row, "input_ids_json"))?,
+            output_ids: output_ids(row)?,
+            window_mode: row_str(row, "window_mode"),
+            upcoming_days: row_i64(row, "upcoming_days"),
+            use_ai: row_bool(row, "use_ai"),
+            system_prompt: row_str(row, "system_prompt"),
+            approval_mode: row_str(row, "approval_mode"),
+            subject_template: row_str(row, "subject_template"),
+            last_run_at: row_opt_str(row, "last_run_at"),
+            updated_at: row_str(row, "updated_at"),
+        })
+    }
 }
 
 /// Result returned by [`run_digest`] (used by both scheduled runs and dry-run API).
@@ -247,11 +274,12 @@ pub async fn run_digest(
                 &finished,
             )
             .await?;
-            db.prepare("UPDATE digests SET last_run_at = ?, updated_at = ? WHERE id = ?")
+            db.prepare("UPDATE digests SET last_run_at = ?, updated_at = ? WHERE id = ? AND updated_at = ?")
                 .bind(&[
                     finished.clone().into(),
                     finished.into(),
                     digest.id.clone().into(),
+                    digest.updated_at.clone().into(),
                 ])?
                 .run()
                 .await?;
@@ -308,39 +336,67 @@ pub async fn run_digest(
 
     let now = now_iso();
     let issue_id = generate_id();
-    db.prepare(
-        "INSERT INTO issues (id, output_id, digest_id, subject, body_markdown, body_html, status, created_by, total_count, sent_count, failed_count, sent_at, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, NULL, 'draft', NULL, 0, 0, 0, NULL, ?, ?)",
+    // Claim the exact schedule revision before creating a campaign. A concurrent run,
+    // edit or deletion must not send the stale version or consume its feed items.
+    let claim = db
+        .prepare(
+            "UPDATE digests SET last_run_at = ?, updated_at = ?
+         WHERE id = ? AND updated_at = ? AND enabled = 1",
+        )
+        .bind(&[
+            now.clone().into(),
+            now.clone().into(),
+            digest.id.clone().into(),
+            digest.updated_at.clone().into(),
+        ])?;
+    let issue = db.prepare(
+        "INSERT INTO issues (id, output_id, digest_id, subject, body_markdown, created_at, updated_at)
+         SELECT ?, ?, ?, ?, ?, ?, ? WHERE changes() > 0",
     )
     .bind(&[
         issue_id.clone().into(),
-        digest.output_id.clone().into(),
+        digest.output_ids[0].clone().into(),
         digest.id.clone().into(),
         subject.clone().into(),
         body_markdown.clone().into(),
         now.clone().into(),
         now.clone().into(),
-    ])?
-    .run()
-    .await?;
-
+    ])?;
+    let mut statements = vec![claim, issue];
+    statements.extend(target_statements(
+        db,
+        "issue_outputs",
+        &issue_id,
+        &digest.output_ids,
+    )?);
     for (input_id, _, item) in &collected {
-        db.prepare(
-            "INSERT INTO digest_sent_items (digest_id, input_id, item_key, sent_at) VALUES (?, ?, ?, ?) \
+        statements.push(
+            db.prepare(
+                "INSERT INTO digest_sent_items (digest_id, input_id, item_key, sent_at)
+             SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM issues WHERE id = ?)
              ON CONFLICT(digest_id, input_id, item_key) DO NOTHING",
-        )
-        .bind(&[
-            digest.id.clone().into(),
-            input_id.clone().into(),
-            item.item_key.clone().into(),
-            now.clone().into(),
-        ])?
-        .run()
-        .await?;
+            )
+            .bind(&[
+                digest.id.clone().into(),
+                input_id.clone().into(),
+                item.item_key.clone().into(),
+                now.clone().into(),
+                issue_id.clone().into(),
+            ])?,
+        );
+    }
+    let results = db.batch(statements).await?;
+    if results[0].meta()?.and_then(|meta| meta.changes) != Some(1) {
+        return Err(Error::from("Digest changed before campaign creation"));
     }
 
     if digest.approval_mode == "auto_send" {
-        if let Err(e) = enqueue_issue_deliveries(env, db, &issue_id, &digest.output_id).await {
+        let queued = enqueue_issue_deliveries(env, db, &issue_id, &now)
+            .await
+            .and_then(|count| {
+                count.ok_or_else(|| Error::from("Campaign already claimed or changed"))
+            });
+        if let Err(e) = queued {
             let finished = now_iso();
             record_digest_run(
                 db,
@@ -369,15 +425,6 @@ pub async fn run_digest(
         &finished,
     )
     .await?;
-    db.prepare("UPDATE digests SET last_run_at = ?, updated_at = ? WHERE id = ?")
-        .bind(&[
-            finished.clone().into(),
-            finished.into(),
-            digest.id.clone().into(),
-        ])?
-        .run()
-        .await?;
-
     Ok(DigestRunResult {
         skipped_empty: false,
         item_count: plain_items.len(),

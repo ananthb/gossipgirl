@@ -1,6 +1,6 @@
 module Page.Digests exposing (Model, Msg, init, load, update, view)
 
-{-| Automated digest rules: schedule, filters, optional AI drafting, and Dry-Run Preview.
+{-| Automated digest rules: schedule, filters, optional AI drafting, and Preview.
 -}
 
 import Api
@@ -9,7 +9,7 @@ import Html.Attributes exposing (checked, class, disabled, placeholder, required
 import Html.Events exposing (onCheck, onClick, onInput, onSubmit)
 import Http
 import RemoteData exposing (WebData)
-import Types exposing (DigestDryRunResult, DigestRule, InputSource, OutputChannel)
+import Types exposing (Bootstrap, DigestDryRunResult, DigestRule, InputSource, OutputChannel)
 import Ui
 
 
@@ -209,24 +209,24 @@ update msg model =
             ( { model
                 | runningId = Nothing
                 , dryRunResult = Just res
-                , feedback = Just ( "alert-ok", "Dry-run completed with " ++ String.fromInt (List.length res.items) ++ " item(s)." )
+                , feedback = Just ( "alert-ok", "Found " ++ String.fromInt (List.length res.items) ++ " items." )
               }
             , Cmd.none
             )
 
         GotDryRun (Err err) ->
-            ( { model | runningId = Nothing, feedback = Just ( "alert-bad", "Dry-run failed: " ++ Api.httpErrorToString err ) }, Cmd.none )
+            ( { model | runningId = Nothing, feedback = Just ( "alert-bad", "Preview failed: " ++ Api.httpErrorToString err ) }, Cmd.none )
 
         DismissFeedback ->
             ( { model | feedback = Nothing }, Cmd.none )
 
 
-view : Model -> Html Msg
-view model =
+view : Bootstrap -> Model -> Html Msg
+view bootstrap model =
     div [ class "page-wrap" ]
         [ Ui.pageHeader
             "Digests"
-            "Scheduled digests that gather content from inputs and draft or send issues automatically."
+            "A digest checks your feeds on a schedule. It turns matching posts or events into a campaign for review or sends it automatically."
             [ button [ type_ "button", class "btn btn-primary", onClick ToggleForm ]
                 [ text
                     (if model.showForm then
@@ -244,7 +244,7 @@ view model =
             Nothing ->
                 text ""
         , if model.showForm then
-            viewCreateForm model
+            viewCreateForm bootstrap model
 
           else
             text ""
@@ -258,17 +258,18 @@ view model =
         ]
 
 
-viewCreateForm : Model -> Html Msg
-viewCreateForm model =
+viewCreateForm : Bootstrap -> Model -> Html Msg
+viewCreateForm bootstrap model =
     let
         inputs =
             RemoteData.withDefault [] model.inputs
 
         outputs =
             RemoteData.withDefault [] model.outputs
+                |> List.filter (\out -> Types.canDraftOutput bootstrap.user bootstrap.permissions out.id)
     in
     div [ class "card" ]
-        [ h2 [] [ text "New Automated Digest" ]
+        [ h2 [] [ text "New Digest" ]
         , form [ onSubmit SubmitCreate ]
             [ div [ class "form-grid" ]
                 [ div [ class "field" ]
@@ -276,7 +277,7 @@ viewCreateForm model =
                     , input [ class "input", type_ "text", required True, placeholder "Monday Roundup", value model.name, onInput SetName ] []
                     ]
                 , div [ class "field" ]
-                    [ label [] [ text "Cron Schedule (UTC)" ]
+                    [ label [] [ text "Schedule (UTC, hourly cron)" ]
                     , input [ class "input mono", type_ "text", required True, placeholder "0 9 * * 1", value model.cronSchedule, onInput SetCronSchedule ] []
                     ]
                 , div [ class "field" ]
@@ -289,8 +290,8 @@ viewCreateForm model =
                 , div [ class "field" ]
                     [ label [] [ text "Approval Mode" ]
                     , select [ class "select", onInput SetApprovalMode ]
-                        [ option [ value "draft", selected (model.approvalMode == "draft") ] [ text "Create draft for review" ]
-                        , option [ value "auto_send", selected (model.approvalMode == "auto_send") ] [ text "Auto-send immediately" ]
+                        [ option [ value "draft", selected (model.approvalMode == "draft") ] [ text "Save as a draft" ]
+                        , option [ value "auto_send", selected (model.approvalMode == "auto_send") ] [ text "Send automatically" ]
                         ]
                     ]
                 , if model.filterMode == "upcoming_days" then
@@ -302,9 +303,9 @@ viewCreateForm model =
                   else
                     text ""
                 , div [ class "field field-full" ]
-                    [ label [] [ text "Source Inputs" ]
+                    [ label [] [ text "Feeds" ]
                     , if List.isEmpty inputs then
-                        p [ class "muted small" ] [ text "No inputs configured yet." ]
+                        p [ class "muted small" ] [ text "Add a feed first." ]
 
                       else
                         div [ class "check-group" ]
@@ -332,9 +333,9 @@ viewCreateForm model =
                             )
                     ]
                 , div [ class "field field-full" ]
-                    [ label [] [ text "Target Outputs" ]
+                    [ label [] [ text "Subscriber Lists" ]
                     , if List.isEmpty outputs then
-                        p [ class "muted small" ] [ text "No outputs configured yet." ]
+                        p [ class "muted small" ] [ text "Create a subscriber list first." ]
 
                       else
                         div [ class "check-group" ]
@@ -344,6 +345,7 @@ viewCreateForm model =
                                         [ input
                                             [ type_ "checkbox"
                                             , checked (List.member out.id model.selectedOutputIds)
+                                            , disabled (model.approvalMode == "auto_send" && not (List.member out.id model.selectedOutputIds) && not (Types.canPublishOutput bootstrap.user bootstrap.permissions out.id))
                                             , onCheck (\_ -> ToggleOutput out.id)
                                             ]
                                             []
@@ -356,7 +358,7 @@ viewCreateForm model =
                 , div [ class "field field-full" ]
                     [ label [ class "check-label" ]
                         [ input [ type_ "checkbox", checked model.aiEnabled, onCheck SetAiEnabled ] []
-                        , span [] [ text "Enable AI editorial drafting" ]
+                        , span [] [ text "Use AI to draft the campaign" ]
                         ]
                     ]
                 , if model.aiEnabled then
@@ -364,7 +366,7 @@ viewCreateForm model =
                         [ label [] [ text "Custom AI Prompt (optional)" ]
                         , textarea
                             [ class "textarea"
-                            , placeholder "Summarize these posts in a concise, warm editorial tone…"
+                            , placeholder "Summarize each post in one sentence."
                             , value model.aiPrompt
                             , onInput SetAiPrompt
                             ]
@@ -376,7 +378,12 @@ viewCreateForm model =
                 ]
             , div [ class "form-actions" ]
                 [ button [ type_ "button", class "btn", onClick ToggleForm ] [ text "Cancel" ]
-                , button [ type_ "submit", class "btn btn-primary", disabled model.saving ]
+                , button [ type_ "submit", class "btn btn-primary", disabled
+                        (model.saving
+                            || List.isEmpty model.selectedInputIds
+                            || List.isEmpty model.selectedOutputIds
+                            || (model.approvalMode == "auto_send" && not (Types.canPublishAllOutputs bootstrap.user bootstrap.permissions model.selectedOutputIds))
+                        ) ]
                     [ text
                         (if model.saving then
                             "Saving…"
@@ -405,7 +412,7 @@ viewDigestsTable model =
         RemoteData.Success digests ->
             div [ class "card" ]
                 [ if List.isEmpty digests then
-                    Ui.emptyState "No automated digests yet. Create one to turn Git/Hugo updates into scheduled newsletter issues."
+                    Ui.emptyState "Create a digest to send updates from your feeds on a schedule."
 
                   else
                     div [ class "table-wrap" ]
@@ -433,7 +440,15 @@ viewDigestRow runningId item =
     in
     tr []
         [ td [] [ text item.name ]
-        , td [ class "small" ] [ text item.filterMode ]
+        , td [ class "small" ]
+            [ text
+                (if item.filterMode == "upcoming_days" then
+                    "Next " ++ String.fromInt item.upcomingDays ++ " days"
+
+                 else
+                    "New posts"
+                )
+            ]
         , td [ class "mono small" ] [ text item.cronSchedule ]
         , td []
             [ div [ class "row-actions" ]
@@ -444,7 +459,12 @@ viewDigestRow runningId item =
                      else
                         "badge-draft"
                     )
-                    item.approvalMode
+                    (if item.approvalMode == "auto_send" then
+                        "Send automatically"
+
+                     else
+                        "Save draft"
+                    )
                 , if item.aiEnabled then
                     Ui.badge "badge-read" "AI"
 
@@ -460,7 +480,7 @@ viewDigestRow runningId item =
                             "Running…"
 
                          else
-                            "Dry-Run Preview"
+                            "Preview"
                         )
                     ]
                 , button [ type_ "button", class "btn btn-sm btn-danger", onClick (DeleteDigest item.id) ] [ text "Delete" ]
@@ -473,8 +493,8 @@ viewDryRunPreview : DigestDryRunResult -> Html Msg
 viewDryRunPreview res =
     div [ class "card" ]
         [ div [ class "card-header" ]
-            [ h2 [] [ text "Dry-Run Preview" ]
-            , span [ class "badge badge-ok" ] [ text (String.fromInt (List.length res.items) ++ " item(s) found") ]
+            [ h2 [] [ text "Preview" ]
+            , span [ class "badge badge-ok" ] [ text (String.fromInt (List.length res.items) ++ " items found") ]
             ]
         , div [ class "preview-panel" ]
             [ h3 [] [ text "Matched Items" ]

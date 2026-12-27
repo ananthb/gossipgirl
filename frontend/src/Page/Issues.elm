@@ -165,7 +165,7 @@ update msg model =
                 , subject = ""
                 , bodyMarkdown = ""
                 , selectedOutputIds = []
-                , feedback = Just ( "alert-ok", "Saved issue \"" ++ saved.subject ++ "\"." )
+                , feedback = Just ( "alert-ok", "Saved campaign \"" ++ saved.subject ++ "\"." )
               }
             , Cmd.none
             )
@@ -187,7 +187,7 @@ update msg model =
             ( { model
                 | busyIssueId = Nothing
                 , issues = RemoteData.map (List.filter (\i -> i.id /= id)) model.issues
-                , feedback = Just ( "alert-ok", "Issue deleted." )
+                , feedback = Just ( "alert-ok", "Campaign deleted." )
               }
             , Cmd.none
             )
@@ -236,7 +236,7 @@ update msg model =
                             )
                         )
                         model.issues
-                , feedback = Just ( "alert-ok", "Issue \"" ++ updated.subject ++ "\" published for delivery." )
+                , feedback = Just ( "alert-ok", "Campaign \"" ++ updated.subject ++ "\" queued for delivery." )
               }
             , Cmd.none
             )
@@ -244,7 +244,7 @@ update msg model =
         PublishedIssue (Err err) ->
             ( { model
                 | busyIssueId = Nothing
-                , feedback = Just ( "alert-bad", "Publish failed: " ++ Api.httpErrorToString err )
+                , feedback = Just ( "alert-bad", "Send failed: " ++ Api.httpErrorToString err )
               }
             , Cmd.none
             )
@@ -257,9 +257,14 @@ view : Bootstrap -> Model -> Html Msg
 view bootstrap model =
     div [ class "page-wrap" ]
         [ Ui.pageHeader
-            "Issues"
-            "Draft, test-send, and publish Markdown newsletters to your outputs."
-            [ button [ type_ "button", class "btn btn-primary", onClick OpenNewForm ] [ text "New Issue" ] ]
+            "Campaigns"
+            (if bootstrap.whatsappEnabled then
+                "A campaign is one broadcast update. Send it to one or more subscriber lists across Email, WhatsApp, or WhatsApp Channels. A digest can create it automatically."
+
+             else
+                "A campaign is one newsletter update. Send it to one or more subscriber lists. A digest can create it automatically."
+            )
+            [ button [ type_ "button", class "btn btn-primary", onClick OpenNewForm ] [ text "New Campaign" ] ]
         , case model.feedback of
             Just ( variant, message ) ->
                 Ui.alertBanner variant message (Just DismissFeedback)
@@ -267,7 +272,7 @@ view bootstrap model =
             Nothing ->
                 text ""
         , if model.showForm then
-            viewEditor model
+            viewEditor bootstrap model
 
           else
             text ""
@@ -301,33 +306,34 @@ viewTestSendBar bootstrap model =
         ]
 
 
-viewEditor : Model -> Html Msg
-viewEditor model =
+viewEditor : Bootstrap -> Model -> Html Msg
+viewEditor bootstrap model =
     let
         outputs =
             RemoteData.withDefault [] model.outputs
+                |> List.filter (\o -> Types.canDraftOutput bootstrap.user bootstrap.permissions o.id)
     in
     div [ class "card" ]
         [ h2 []
             [ text
                 (case model.editingId of
                     Just _ ->
-                        "Edit Issue"
+                        "Edit Campaign"
 
                     Nothing ->
-                        "Compose New Issue"
+                        "New Campaign"
                 )
             ]
         , form [ onSubmit SubmitForm ]
             [ div [ class "form-grid" ]
                 [ div [ class "field field-full" ]
                     [ label [] [ text "Subject" ]
-                    , input [ class "input", type_ "text", required True, placeholder "Issue #12 — Weekly Highlights", value model.subject, onInput SetSubject ] []
+                    , input [ class "input", type_ "text", required True, placeholder "Weekly news", value model.subject, onInput SetSubject ] []
                     ]
                 , div [ class "field field-full" ]
-                    [ label [] [ text "Target Outputs" ]
+                    [ label [] [ text "Subscriber Lists" ]
                     , if List.isEmpty outputs then
-                        p [ class "muted small" ] [ text "No outputs available yet." ]
+                        p [ class "muted small" ] [ text "Create a subscriber list before sending a campaign." ]
 
                       else
                         div [ class "check-group" ]
@@ -351,7 +357,7 @@ viewEditor model =
                     , textarea
                         [ class "textarea"
                         , required True
-                        , placeholder "# Hello readers\n\nWrite your newsletter issue in Markdown…"
+                        , placeholder "# Hello readers\n\nWrite your campaign in Markdown…"
                         , value model.bodyMarkdown
                         , onInput SetBodyMarkdown
                         ]
@@ -360,13 +366,13 @@ viewEditor model =
                 ]
             , div [ class "form-actions" ]
                 [ button [ type_ "button", class "btn", onClick CloseForm ] [ text "Cancel" ]
-                , button [ type_ "submit", class "btn btn-primary", disabled model.saving ]
+                , button [ type_ "submit", class "btn btn-primary", disabled (model.saving || List.isEmpty model.selectedOutputIds) ]
                     [ text
                         (if model.saving then
                             "Saving…"
 
                          else
-                            "Save Issue"
+                            "Save Campaign"
                         )
                     ]
                 ]
@@ -382,10 +388,10 @@ viewIssuesTable bootstrap model =
     in
     case model.issues of
         RemoteData.NotAsked ->
-            Ui.loadingCard "Loading issues…"
+            Ui.loadingCard "Loading campaigns…"
 
         RemoteData.Loading ->
-            Ui.loadingCard "Loading issues…"
+            Ui.loadingCard "Loading campaigns…"
 
         RemoteData.Failure err ->
             Ui.errorCard (Api.httpErrorToString err)
@@ -393,7 +399,7 @@ viewIssuesTable bootstrap model =
         RemoteData.Success issues ->
             div [ class "card" ]
                 [ if List.isEmpty issues then
-                    Ui.emptyState "No issues yet. Compose your first Markdown newsletter issue."
+                    Ui.emptyState "Write a campaign or set up a digest to create one automatically."
 
                   else
                     div [ class "table-wrap" ]
@@ -401,7 +407,7 @@ viewIssuesTable bootstrap model =
                             [ thead []
                                 [ tr []
                                     [ th [] [ text "Subject" ]
-                                    , th [] [ text "Outputs" ]
+                                    , th [] [ text "Subscriber Lists" ]
                                     , th [] [ text "Status" ]
                                     , th [] [ text "Delivery" ]
                                     , th [] [ text "Actions" ]
@@ -456,7 +462,7 @@ viewIssueRow bootstrap outputs busyId issue =
             [ text (String.fromInt issue.sentCount ++ " / " ++ String.fromInt issue.totalRecipients) ]
         , td []
             [ div [ class "row-actions" ]
-                [ button [ type_ "button", class "btn btn-sm", disabled (isBusy || isSent), onClick (OpenEditForm issue) ] [ text "Edit" ]
+                [ button [ type_ "button", class "btn btn-sm", disabled (isBusy || issue.status /= "draft"), onClick (OpenEditForm issue) ] [ text "Edit" ]
                 , button [ type_ "button", class "btn btn-sm", disabled isBusy, onClick (TestSendIssue issue.id) ] [ text "Test Send" ]
                 , if canPublish then
                     button
@@ -465,17 +471,17 @@ viewIssueRow bootstrap outputs busyId issue =
                         , disabled (isBusy || isSent || List.isEmpty issue.outputIds)
                         , onClick (PublishIssue issue.id)
                         ]
-                        [ text "Publish" ]
+                        [ text "Send" ]
 
                   else
                     button
                         [ type_ "button"
                         , class "btn btn-sm"
                         , disabled True
-                        , title "Requires publish permission on all target outputs"
+                        , title "You need permission to publish to each selected subscriber list"
                         ]
-                        [ text "Publish" ]
-                , button [ type_ "button", class "btn btn-sm btn-danger", disabled isBusy, onClick (DeleteIssue issue.id) ] [ text "Delete" ]
+                        [ text "Send" ]
+                , button [ type_ "button", class "btn btn-sm btn-danger", disabled (isBusy || issue.status == "sending"), onClick (DeleteIssue issue.id) ] [ text "Delete" ]
                 ]
             ]
         ]

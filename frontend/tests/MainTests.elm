@@ -62,6 +62,7 @@ permissionTests =
             { inputReadIds = [ "in-1" ]
             , outputDraftIds = [ "out-1" ]
             , outputPublishIds = [ "out-2" ]
+            , subscriberManageIds = []
             }
     in
     describe "Permission helpers"
@@ -198,7 +199,7 @@ decoderTests =
 
                     Err err ->
                         Expect.fail (D.errorToString err)
-        , test "decodes InputSource with snake_case or camelCase fields" <|
+        , test "decodes InputSource with nested config fields" <|
             \_ ->
                 let
                     raw =
@@ -206,12 +207,14 @@ decoderTests =
                         {
                           "id": "in-1",
                           "name": "Docs",
-                          "provider": "forgejo",
-                          "base_url": "https://git.example.com",
-                          "repo": "org/docs",
-                          "branch": "main",
-                          "content_glob": "content/**/*.md",
-                          "site_base_url": "https://example.com"
+                          "config": {
+                            "provider": "forgejo",
+                            "apiBase": "https://git.example.com",
+                            "repo": "org/docs",
+                            "branch": "main",
+                            "contentPaths": ["content/posts"],
+                            "siteBaseUrl": "https://example.com"
+                          }
                         }
                         """
                 in
@@ -225,7 +228,7 @@ decoderTests =
                             }
                             { provider = "forgejo"
                             , baseUrl = "https://git.example.com"
-                            , contentGlob = "content/**/*.md"
+                            , contentGlob = "content/posts"
                             , siteBaseUrl = "https://example.com"
                             }
 
@@ -241,11 +244,11 @@ decoderTests =
                           "name": "Monday Digest",
                           "inputIds": ["in-1"],
                           "outputIds": ["out-1"],
-                          "filterMode": "upcoming_days",
+                          "windowMode": "upcoming_days",
                           "upcomingDays": 14,
-                          "cronSchedule": "0 9 * * 1",
-                          "aiEnabled": true,
-                          "aiPrompt": "Keep it brief",
+                          "scheduleCron": "0 9 * * 1",
+                          "useAi": true,
+                          "systemPrompt": "Keep it brief",
                           "approvalMode": "draft",
                           "enabled": true
                         }

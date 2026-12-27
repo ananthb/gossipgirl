@@ -27,6 +27,8 @@ struct OutputWriteBody {
     double_optin: bool,
     #[serde(default = "default_true")]
     public_signup: bool,
+    #[serde(default)]
+    account_ids: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -37,10 +39,37 @@ async fn row_to_json(db: &D1Database, row: &serde_json::Value) -> Result<serde_j
     let id = row_str(row, "id");
     let subscriber_count = count_query(
         db,
-        "SELECT COUNT(*) AS cnt FROM subscriptions WHERE output_id = ? AND status = 'confirmed'",
+        "SELECT COUNT(DISTINCT subscriber_id) AS cnt FROM endpoint_subscriptions WHERE output_id = ? AND status = 'confirmed'",
         &[id.clone().into()],
     )
     .await?;
+    let acct_rows = db
+        .prepare(
+            "SELECT a.id, a.name, a.channel, a.provider, a.delivery_mode, a.display_address, a.enabled
+             FROM output_accounts oa
+             JOIN accounts a ON a.id = oa.account_id
+             WHERE oa.output_id = ?
+             ORDER BY a.channel, a.name",
+        )
+        .bind(&[id.clone().into()])?
+        .all()
+        .await?
+        .results::<serde_json::Value>()?;
+    let accounts: Vec<_> = acct_rows
+        .iter()
+        .map(|a| {
+            serde_json::json!({
+                "id": row_str(a, "id"),
+                "name": row_str(a, "name"),
+                "channel": row_str(a, "channel"),
+                "provider": row_str(a, "provider"),
+                "deliveryMode": row_str(a, "delivery_mode"),
+                "displayAddress": row_str(a, "display_address"),
+                "enabled": row_bool(a, "enabled"),
+            })
+        })
+        .collect();
+    let account_ids: Vec<String> = acct_rows.iter().map(|a| row_str(a, "id")).collect();
 
     Ok(serde_json::json!({
         "id": id,
@@ -53,6 +82,8 @@ async fn row_to_json(db: &D1Database, row: &serde_json::Value) -> Result<serde_j
         "doubleOptin": row_bool(row, "double_optin"),
         "publicSignup": row_bool(row, "public_signup"),
         "subscriberCount": subscriber_count,
+        "accountIds": account_ids,
+        "accounts": accounts,
         "createdAt": row_str(row, "created_at"),
         "updatedAt": row_str(row, "updated_at"),
     }))
@@ -67,8 +98,12 @@ pub async fn list(db: &D1Database, principal: &Principal) -> Result<Response> {
     let mut outputs = Vec::new();
     for row in &rows {
         let id = row_str(row, "id");
-        if principal.can_draft_output(&id) {
-            outputs.push(row_to_json(db, row).await?);
+        if principal.can_draft_output(&id) || principal.can_manage_subscribers(&id) {
+            let mut output = row_to_json(db, row).await?;
+            if !principal.can_manage_subscribers(&id) {
+                output["subscriberCount"] = serde_json::Value::Null;
+            }
+            outputs.push(output);
         }
     }
     json_response(&serde_json::json!({ "outputs": outputs }), 200)
@@ -85,11 +120,11 @@ pub async fn create(
     }
     let body: OutputWriteBody = match req.json().await {
         Ok(b) => b,
-        Err(e) => return json_error("invalid_body", &format!("Invalid output payload: {e}"), 400),
+        Err(e) => return json_error("invalid_body", &format!("Invalid mailing list: {e}"), 400),
     };
     let name = body.name.trim();
     if name.is_empty() {
-        return json_error("invalid_body", "Output name is required.", 400);
+        return json_error("invalid_body", "Mailing list name is required.", 400);
     }
     let slug = body
         .slug
@@ -131,25 +166,68 @@ pub async fn create(
 
     let id = generate_id();
     let now = now_iso();
-    db.prepare(
-        "INSERT INTO outputs (id, name, slug, description, from_name, from_email, reply_to, double_optin, public_signup, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&[
-        id.clone().into(),
-        name.into(),
-        slug.into(),
-        body.description.trim().into(),
-        from_name.into(),
-        from_email.into(),
-        js_opt_str(reply_to.as_deref()),
-        js_bool(body.double_optin),
-        js_bool(body.public_signup),
-        now.clone().into(),
-        now.into(),
-    ])?
-    .run()
-    .await?;
+    let mut stmts = vec![db
+        .prepare(
+            "INSERT INTO outputs (id, name, slug, description, from_name, from_email, reply_to, double_optin, public_signup, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&[
+            id.clone().into(),
+            name.into(),
+            slug.into(),
+            body.description.trim().into(),
+            from_name.clone().into(),
+            from_email.clone().into(),
+            js_opt_str(reply_to.as_deref()),
+            js_bool(body.double_optin),
+            js_bool(body.public_signup),
+            now.clone().into(),
+            now.clone().into(),
+        ])?];
+    if body.account_ids.is_empty() {
+        let acct_id = format!("acct:email:{id}");
+        let cfg = serde_json::json!({
+            "fromName": from_name,
+            "fromEmail": from_email,
+            "replyTo": reply_to.clone().unwrap_or_default(),
+        })
+        .to_string();
+        stmts.push(
+            db.prepare(
+                "INSERT INTO accounts (id, name, channel, provider, delivery_mode, external_id, display_address, config_json, secret_encrypted, enabled, status, created_at, updated_at)
+                 VALUES (?, ?, 'email', 'cloudflare_email', 'direct', NULL, ?, ?, NULL, 1, 'active', ?, ?)",
+            )
+            .bind(&[
+                acct_id.clone().into(),
+                format!("{name} (Email)").into(),
+                from_email.into(),
+                cfg.clone().into(),
+                now.clone().into(),
+                now.clone().into(),
+            ])?,
+        );
+        stmts.push(
+            db.prepare(
+                "INSERT INTO output_accounts (output_id, account_id, channel, config_json, created_at)
+                 VALUES (?, ?, 'email', ?, ?)",
+            )
+            .bind(&[id.clone().into(), acct_id.into(), cfg.into(), now.into()])?,
+        );
+    } else {
+        for acct_id in &body.account_ids {
+            let trimmed = acct_id.trim();
+            if !trimmed.is_empty() {
+                stmts.push(
+                    db.prepare(
+                        "INSERT OR IGNORE INTO output_accounts (output_id, account_id, channel, config_json, created_at)
+                         SELECT ?1, id, channel, config_json, ?2 FROM accounts WHERE id = ?3",
+                    )
+                    .bind(&[id.clone().into(), now.clone().into(), trimmed.into()])?,
+                );
+            }
+        }
+    }
+    db.batch(stmts).await?;
 
     let row = db
         .prepare("SELECT * FROM outputs WHERE id = ?")
@@ -175,16 +253,16 @@ pub async fn update(
         .first::<serde_json::Value>(None)
         .await?;
     let Some(existing) = existing else {
-        return json_error("not_found", "Output not found.", 404);
+        return json_error("not_found", "Mailing list not found.", 404);
     };
 
     let body: OutputWriteBody = match req.json().await {
         Ok(b) => b,
-        Err(e) => return json_error("invalid_body", &format!("Invalid output payload: {e}"), 400),
+        Err(e) => return json_error("invalid_body", &format!("Invalid mailing list: {e}"), 400),
     };
     let name = body.name.trim();
     if name.is_empty() {
-        return json_error("invalid_body", "Output name is required.", 400);
+        return json_error("invalid_body", "Mailing list name is required.", 400);
     }
     let slug = body
         .slug
@@ -223,8 +301,10 @@ pub async fn update(
     };
 
     let now = now_iso();
-    db.prepare(
-        "UPDATE outputs SET name = ?, slug = ?, description = ?, from_name = ?, from_email = ?, reply_to = ?, double_optin = ?, public_signup = ?, updated_at = ? WHERE id = ?",
+    let result = db.prepare(
+        "UPDATE outputs SET name = ?, slug = ?, description = ?, from_name = ?, from_email = ?, reply_to = ?, double_optin = ?, public_signup = ?, updated_at = ? WHERE id = ?
+         AND NOT EXISTS (SELECT 1 FROM issue_outputs io JOIN issues i ON i.id = io.issue_id
+                         WHERE io.output_id = outputs.id AND i.status = 'sending')",
     )
     .bind(&[
         name.into(),
@@ -241,6 +321,13 @@ pub async fn update(
     .run()
     .await?;
 
+    if result.meta()?.and_then(|meta| meta.changes) != Some(1) {
+        return json_error(
+            "list_in_use",
+            "A campaign is sending to this mailing list.",
+            409,
+        );
+    }
     let row = db
         .prepare("SELECT * FROM outputs WHERE id = ?")
         .bind(&[id.into()])?
@@ -254,9 +341,21 @@ pub async fn delete(db: &D1Database, principal: &Principal, id: &str) -> Result<
     if let Err(e) = principal.require_admin() {
         return e.into_response();
     }
-    db.prepare("DELETE FROM outputs WHERE id = ?")
+    let result = db
+        .prepare(
+            "DELETE FROM outputs WHERE id = ?1
+         AND NOT EXISTS (SELECT 1 FROM issue_outputs WHERE output_id = ?1)
+         AND NOT EXISTS (SELECT 1 FROM digest_outputs WHERE output_id = ?1)",
+        )
         .bind(&[id.into()])?
         .run()
         .await?;
+    if result.meta()?.and_then(|meta| meta.changes) != Some(1) {
+        return json_error(
+            "list_in_use",
+            "This mailing list is used by a campaign or digest.",
+            409,
+        );
+    }
     json_response(&serde_json::json!({ "ok": true }), 200)
 }

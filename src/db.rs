@@ -104,3 +104,72 @@ pub async fn check_rate_limit(
         }
     }
 }
+
+/// A single destination is the legacy representation. Preserve the first selected list.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Destinations {
+    #[serde(default)]
+    output_id: Option<String>,
+    #[serde(default)]
+    output_ids: Option<Vec<String>>,
+}
+
+impl Destinations {
+    pub fn ids(&self) -> Vec<String> {
+        let mut ids = self
+            .output_ids
+            .clone()
+            .unwrap_or_else(|| self.output_id.clone().into_iter().collect());
+        let mut seen = std::collections::HashSet::new();
+        ids.retain(|id| !id.trim().is_empty() && seen.insert(id.clone()));
+        ids
+    }
+}
+
+pub fn output_ids(row: &serde_json::Value) -> Result<Vec<String>> {
+    let mut ids: Vec<String> = serde_json::from_str(&row_str(row, "output_ids_json"))?;
+    let primary = row_str(row, "output_id");
+    if primary.is_empty() || !ids.contains(&primary) {
+        return Err(Error::from("Missing primary mailing list"));
+    }
+    ids.retain(|id| id != &primary);
+    ids.insert(0, primary);
+    Ok(ids)
+}
+
+/// Append to the batch that writes the campaign or digest. A failed parent update
+/// must leave its destinations untouched, even if another request changed the row.
+pub fn target_statements(
+    db: &D1Database,
+    table: &str,
+    id: &str,
+    ids: &[String],
+) -> Result<Vec<D1PreparedStatement>> {
+    let (delete, insert) = match table {
+        "issue_outputs" => (
+            "DELETE FROM issue_outputs WHERE issue_id = ? AND changes() > 0",
+            "INSERT INTO issue_outputs (issue_id, output_id) SELECT ?, value FROM json_each(?) WHERE changes() > 0",
+        ),
+        "digest_outputs" => (
+            "DELETE FROM digest_outputs WHERE digest_id = ? AND changes() > 0",
+            "INSERT INTO digest_outputs (digest_id, output_id) SELECT ?, value FROM json_each(?) WHERE changes() > 0",
+        ),
+        _ => return Err(Error::from("Unknown mailing list relation")),
+    };
+    Ok(vec![
+        db.prepare(delete).bind(&[id.into()])?,
+        db.prepare(insert)
+            .bind(&[id.into(), serde_json::to_string(ids)?.into()])?,
+    ])
+}
+
+pub async fn lists_exist(db: &D1Database, ids: &[String]) -> Result<bool> {
+    let count = count_query(
+        db,
+        "SELECT COUNT(*) AS cnt FROM outputs WHERE id IN (SELECT value FROM json_each(?))",
+        &[serde_json::to_string(ids)?.into()],
+    )
+    .await?;
+    Ok(count == ids.len() as i64)
+}

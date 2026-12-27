@@ -15,9 +15,9 @@ view : Bootstrap -> WebData (List Issue) -> WebData (List DigestRule) -> Html ms
 view bootstrap issuesData digestsData =
     div [ class "page-wrap" ]
         [ Ui.pageHeader
-            "Editorial Desk"
-            "Overview of your content inputs, email outputs, issues, and automated digests."
-            [ a [ Route.href Route.Issues, class "btn btn-primary" ] [ text "Compose Issue" ]
+            "Dashboard"
+            "A campaign is one newsletter email. A digest checks your feeds on a schedule and creates a campaign when it finds matching content."
+            [ a [ Route.href Route.Issues, class "btn btn-primary" ] [ text "New Campaign" ]
             , a [ Route.href Route.Digests, class "btn" ] [ text "New Digest" ]
             ]
         , viewStats bootstrap
@@ -36,10 +36,10 @@ viewStats bootstrap =
             bootstrap.stats
     in
     div [ class "stat-grid" ]
-        [ statCard Route.Inputs "Inputs" s.inputs
-        , statCard Route.Outputs "Outputs" s.outputs
+        [ statCard Route.Inputs "Feeds" s.inputs
+        , statCard Route.Outputs "Subscriber Lists" s.outputs
         , statCard Route.People "Subscribers" s.subscribers
-        , statCard Route.Issues "Issues" s.issues
+        , statCard Route.Issues "Campaigns" s.issues
         , statCard Route.Digests "Digests" s.digests
         ]
 
@@ -56,13 +56,13 @@ viewRecentIssues : WebData (List Issue) -> Html msg
 viewRecentIssues issuesData =
     div [ class "card" ]
         [ div [ class "card-header" ]
-            [ h2 [] [ text "Recent Issues" ]
+            [ h2 [] [ text "Recent Campaigns" ]
             , a [ Route.href Route.Issues, class "small" ] [ text "View all" ]
             ]
         , case issuesData of
             RemoteData.Success issues ->
                 if List.isEmpty issues then
-                    Ui.emptyState "No issues drafted yet."
+                    Ui.emptyState "No campaigns yet."
 
                 else
                     div [ class "table-wrap" ]
@@ -91,13 +91,13 @@ viewRecentIssues issuesData =
                         ]
 
             RemoteData.Loading ->
-                Ui.emptyState "Loading recent issues…"
+                Ui.emptyState "Loading recent campaigns…"
 
             RemoteData.NotAsked ->
-                Ui.emptyState "Loading recent issues…"
+                Ui.emptyState "Loading recent campaigns…"
 
             RemoteData.Failure _ ->
-                Ui.emptyState "Could not load recent issues."
+                Ui.emptyState "Could not load recent campaigns."
         ]
 
 
@@ -105,13 +105,13 @@ viewActiveDigests : WebData (List DigestRule) -> Html msg
 viewActiveDigests digestsData =
     div [ class "card" ]
         [ div [ class "card-header" ]
-            [ h2 [] [ text "Automated Digests" ]
+            [ h2 [] [ text "Digests" ]
             , a [ Route.href Route.Digests, class "small" ] [ text "Manage" ]
             ]
         , case digestsData of
             RemoteData.Success digests ->
                 if List.isEmpty digests then
-                    Ui.emptyState "No automated digests configured yet."
+                    Ui.emptyState "No digests yet."
 
                 else
                     div [ class "table-wrap" ]
@@ -154,10 +154,10 @@ viewQuickLinks =
     div [ class "card" ]
         [ h2 [] [ text "Quick Links" ]
         , p [ class "muted small" ]
-            [ text "Connect read-only Git/Hugo repositories as inputs, configure write-only email outputs, and invite editors with scoped read/draft/publish permissions." ]
+            [ text "Choose feeds for your content and subscriber lists for the people you reach." ]
         , div [ class "row-actions" ]
-            [ a [ Route.href Route.Inputs, class "btn" ] [ text "Configure Inputs" ]
-            , a [ Route.href Route.Outputs, class "btn" ] [ text "Email Outputs & Embed Code" ]
+            [ a [ Route.href Route.Inputs, class "btn" ] [ text "Manage Feeds" ]
+            , a [ Route.href Route.Outputs, class "btn" ] [ text "Subscriber Lists & Channels" ]
             , a [ Route.href Route.People, class "btn" ] [ text "Subscribers & Team" ]
             ]
         ]

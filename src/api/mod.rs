@@ -1,5 +1,6 @@
 //! Authenticated REST API router (`/api/*`).
 
+pub mod accounts;
 pub mod digests;
 pub mod inputs;
 pub mod issues;
@@ -10,7 +11,6 @@ pub mod people;
 use worker::*;
 
 use crate::auth::{require_csrf_header, resolve_principal, Principal};
-use crate::db::count_query;
 use crate::helpers::{app_name, is_dev_mode, json_error, json_response};
 
 /// Route `/api/*` requests.
@@ -63,6 +63,32 @@ pub async fn handle(req: Request, env: Env, path: &str) -> Result<Response> {
         }
     }
 
+    if path == "/api/accounts" {
+        return match method {
+            Method::Get => accounts::list(&db, &principal).await,
+            Method::Post => accounts::create(req, &env, &db, &principal).await,
+            _ => json_error("method_not_allowed", "Method not allowed.", 405),
+        };
+    }
+    if let Some(id) = path.strip_prefix("/api/accounts/") {
+        if !id.is_empty() && !id.contains('/') {
+            return match method {
+                Method::Put => accounts::update(req, &env, &db, &principal, id).await,
+                Method::Delete => accounts::delete(&db, &principal, id).await,
+                _ => json_error("method_not_allowed", "Method not allowed.", 405),
+            };
+        }
+    }
+
+    #[cfg(feature = "whatsapp")]
+    if path == "/api/whatsapp/signup-config" && method == Method::Get {
+        return crate::whatsapp::handle_signup_config(&env, &db, &principal).await;
+    }
+    #[cfg(feature = "whatsapp")]
+    if path == "/api/whatsapp/signup/callback" && method == Method::Post {
+        return crate::whatsapp::handle_signup_callback(req, &env, &db, &principal).await;
+    }
+
     if path == "/api/outputs" {
         return match method {
             Method::Get => outputs::list(&db, &principal).await,
@@ -70,11 +96,18 @@ pub async fn handle(req: Request, env: Env, path: &str) -> Result<Response> {
             _ => json_error("method_not_allowed", "Method not allowed.", 405),
         };
     }
-    if let Some(id) = path.strip_prefix("/api/outputs/") {
-        if !id.is_empty() && !id.contains('/') {
+    if let Some(rest) = path.strip_prefix("/api/outputs/") {
+        if let Some(id) = rest.strip_suffix("/accounts") {
+            return if method == Method::Put {
+                accounts::set_output_accounts(req, &db, &principal, id).await
+            } else {
+                json_error("method_not_allowed", "Method not allowed.", 405)
+            };
+        }
+        if !rest.is_empty() && !rest.contains('/') {
             return match method {
-                Method::Put => outputs::update(req, &db, &principal, id).await,
-                Method::Delete => outputs::delete(&db, &principal, id).await,
+                Method::Put => outputs::update(req, &db, &principal, rest).await,
+                Method::Delete => outputs::delete(&db, &principal, rest).await,
                 _ => json_error("method_not_allowed", "Method not allowed.", 405),
             };
         }
@@ -143,6 +176,19 @@ pub async fn handle(req: Request, env: Env, path: &str) -> Result<Response> {
         };
     }
     if let Some(id) = path.strip_prefix("/api/people/subscribers/") {
+        if let Some((subscriber, output)) = id.split_once("/subscriptions/") {
+            if !subscriber.is_empty()
+                && !subscriber.contains('/')
+                && !output.is_empty()
+                && !output.contains('/')
+            {
+                return if method == Method::Delete {
+                    people::unsubscribe(&db, &principal, subscriber, output).await
+                } else {
+                    json_error("method_not_allowed", "Method not allowed.", 405)
+                };
+            }
+        }
         if !id.is_empty() && !id.contains('/') {
             return if method == Method::Delete {
                 people::delete_subscriber(&db, &principal, id).await
@@ -184,12 +230,14 @@ async fn handle_bootstrap(req: &Request, env: &Env) -> Result<Response> {
                 "appName": app,
                 "authenticated": false,
                 "devMode": dev,
+                "whatsappEnabled": cfg!(feature = "whatsapp"),
                 "loginUrl": "/auth/login",
                 "user": serde_json::Value::Null,
                 "permissions": {
                     "inputReadIds": [],
                     "outputDraftIds": [],
                     "outputPublishIds": [],
+                    "subscriberManageIds": [],
                 },
                 "stats": {
                     "inputs": 0,
@@ -203,17 +251,36 @@ async fn handle_bootstrap(req: &Request, env: &Env) -> Result<Response> {
         );
     };
 
-    let inputs = count_query(&db, "SELECT COUNT(*) AS cnt FROM inputs", &[]).await?;
-    let outputs = count_query(&db, "SELECT COUNT(*) AS cnt FROM outputs", &[]).await?;
-    let subscribers = count_query(&db, "SELECT COUNT(*) AS cnt FROM subscribers", &[]).await?;
-    let issues = count_query(&db, "SELECT COUNT(*) AS cnt FROM issues", &[]).await?;
-    let digests = count_query(&db, "SELECT COUNT(*) AS cnt FROM digests", &[]).await?;
+    let counts = db.prepare(
+        "SELECT
+          (SELECT COUNT(*) FROM inputs i WHERE ?1 OR EXISTS (SELECT 1 FROM input_permissions p
+              WHERE p.user_id = ?2 AND p.input_id = i.id AND p.can_read = 1)) AS inputs,
+          (SELECT COUNT(*) FROM outputs o WHERE ?1 OR EXISTS (SELECT 1 FROM output_permissions p
+              WHERE p.user_id = ?2 AND p.output_id = o.id
+              AND (p.can_draft OR p.can_publish OR p.can_manage_subscribers))) AS outputs,
+          (SELECT COUNT(*) FROM subscribers s WHERE ?1 OR EXISTS (SELECT 1 FROM endpoint_subscriptions sub
+              JOIN output_permissions p ON p.output_id = sub.output_id
+              WHERE sub.subscriber_id = s.id AND p.user_id = ?2 AND p.can_manage_subscribers)) AS subscribers,
+          (SELECT COUNT(*) FROM issues i WHERE ?1 OR (EXISTS (SELECT 1 FROM issue_outputs io WHERE io.issue_id = i.id) AND NOT EXISTS (SELECT 1 FROM issue_outputs io
+              WHERE io.issue_id = i.id AND NOT EXISTS (SELECT 1 FROM output_permissions p
+              WHERE p.user_id = ?2 AND p.output_id = io.output_id AND (p.can_draft OR p.can_publish))))) AS issues,
+          (SELECT COUNT(*) FROM digests d WHERE ?1 OR (EXISTS (SELECT 1 FROM digest_outputs dest WHERE dest.digest_id = d.id)
+         AND NOT EXISTS (SELECT 1 FROM json_each(d.input_ids_json) feed WHERE NOT EXISTS (
+             SELECT 1 FROM input_permissions p WHERE p.user_id = ?2 AND p.input_id = feed.value AND p.can_read))
+         AND NOT EXISTS (SELECT 1 FROM digest_outputs dest
+              WHERE dest.digest_id = d.id AND NOT EXISTS (SELECT 1 FROM output_permissions p
+              WHERE p.user_id = ?2 AND p.output_id = dest.output_id AND (p.can_draft OR p.can_publish))))) AS digests",
+    )
+    .bind(&[crate::db::js_bool(p.is_admin()), p.user.id.clone().into()])?
+    .first::<serde_json::Value>(None).await?
+    .ok_or_else(|| Error::from("Missing dashboard counts"))?;
 
     json_response(
         &serde_json::json!({
             "appName": app,
             "authenticated": true,
             "devMode": dev,
+            "whatsappEnabled": cfg!(feature = "whatsapp"),
             "loginUrl": "/auth/login",
             "user": {
                 "id": p.user.id,
@@ -222,13 +289,7 @@ async fn handle_bootstrap(req: &Request, env: &Env) -> Result<Response> {
                 "role": p.user.role,
             },
             "permissions": p.permissions,
-            "stats": {
-                "inputs": inputs,
-                "outputs": outputs,
-                "subscribers": subscribers,
-                "issues": issues,
-                "digests": digests,
-            },
+            "stats": counts,
         }),
         200,
     )

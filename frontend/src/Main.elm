@@ -16,7 +16,6 @@ import Page.Inputs
 import Page.Issues
 import Page.Outputs
 import Page.People
-import Ports exposing (Theme)
 import RemoteData exposing (WebData)
 import Route exposing (Route)
 import Types exposing (Bootstrap)
@@ -24,15 +23,9 @@ import Ui
 import Url exposing (Url)
 
 
-type alias Flags =
-    { theme : String
-    }
-
-
 type alias Model =
     { key : Nav.Key
     , route : Route
-    , theme : Theme
     , drawerOpen : Bool
     , bootstrap : WebData Bootstrap
     , authBusy : Bool
@@ -49,7 +42,6 @@ type Msg
     = LinkClicked Browser.UrlRequest
     | UrlChanged Url
     | GotBootstrap (Result Http.Error Bootstrap)
-    | CycleTheme
     | ToggleDrawer
     | CloseDrawer
     | DevLogin
@@ -63,7 +55,7 @@ type Msg
     | PeopleMsg Page.People.Msg
 
 
-main : Program Flags Model Msg
+main : Program () Model Msg
 main =
     Browser.application
         { init = init
@@ -75,11 +67,10 @@ main =
         }
 
 
-init : Flags -> Url -> Nav.Key -> ( Model, Cmd Msg )
-init flags url key =
+init : () -> Url -> Nav.Key -> ( Model, Cmd Msg )
+init _ url key =
     ( { key = key
       , route = Route.fromUrl url
-      , theme = Ports.themeFromString flags.theme
       , drawerOpen = False
       , bootstrap = RemoteData.Loading
       , authBusy = False
@@ -154,15 +145,6 @@ update msg model =
                       }
                     , Cmd.none
                     )
-
-        CycleTheme ->
-            let
-                next =
-                    Ports.nextTheme model.theme
-            in
-            ( { model | theme = next }
-            , Ports.setTheme next
-            )
 
         ToggleDrawer ->
             ( { model | drawerOpen = not model.drawerOpen }, Cmd.none )
@@ -361,7 +343,7 @@ viewSignIn bs model =
         [ div [ class "auth-card" ]
             [ div [ class "auth-masthead" ]
                 [ h1 [] [ text bs.appName ]
-                , p [ class "muted" ] [ text "Self-hosted newsletter & editorial digest desk." ]
+                , p [ class "muted" ] [ text "Send newsletters automatically from your content feeds." ]
                 ]
             , case model.authError of
                 Just errMsg ->
@@ -391,10 +373,6 @@ viewSignIn bs model =
                   else
                     text ""
                 ]
-            , div [ class "sidebar-actions" ]
-                [ button [ type_ "button", class "btn btn-sm", onClick CycleTheme ]
-                    [ text (Ports.themeLabel model.theme) ]
-                ]
             ]
         ]
 
@@ -418,15 +396,14 @@ viewShell bs model =
             ]
             [ div [ class "brand" ]
                 [ a [ Route.href Route.Dashboard, class "brand-name" ] [ text bs.appName ]
-                , span [ class "brand-tag" ] [ text "Desk" ]
                 ]
             , nav [ class "nav-list" ]
-                [ navLink model.route Route.Dashboard "Dashboard"
-                , navLink model.route Route.Inputs "Inputs"
-                , navLink model.route Route.Outputs "Outputs"
-                , navLink model.route Route.Issues "Issues"
-                , navLink model.route Route.Digests "Digests"
-                , navLink model.route Route.People "People"
+                [ navLink model.route Route.Dashboard
+                , navLink model.route Route.Inputs
+                , navLink model.route Route.Outputs
+                , navLink model.route Route.Issues
+                , navLink model.route Route.Digests
+                , navLink model.route Route.People
                 ]
             , div [ class "sidebar-footer" ]
                 [ case bs.user of
@@ -452,9 +429,7 @@ viewShell bs model =
                     Nothing ->
                         text ""
                 , div [ class "sidebar-actions" ]
-                    [ button [ type_ "button", class "btn btn-sm", onClick CycleTheme ]
-                        [ text (Ports.themeLabel model.theme) ]
-                    , button [ type_ "button", class "btn btn-sm", disabled model.authBusy, onClick Logout ]
+                    [ button [ type_ "button", class "btn btn-sm", disabled model.authBusy, onClick Logout ]
                         [ text "Sign out" ]
                     ]
                 ]
@@ -463,16 +438,14 @@ viewShell bs model =
             [ header [ class "mobile-bar" ]
                 [ button [ type_ "button", class "btn btn-sm", onClick ToggleDrawer ] [ text "Menu" ]
                 , a [ Route.href Route.Dashboard, class "brand-name" ] [ text bs.appName ]
-                , button [ type_ "button", class "btn btn-sm", onClick CycleTheme ]
-                    [ text (Ports.themeLabel model.theme) ]
                 ]
             , main_ [] [ viewActivePage bs model ]
             ]
         ]
 
 
-navLink : Route -> Route -> String -> Html Msg
-navLink current target label =
+navLink : Route -> Route -> Html Msg
+navLink current target =
     a
         [ Route.href target
         , class
@@ -483,7 +456,7 @@ navLink current target label =
                 "nav-link"
             )
         ]
-        [ span [] [ text label ] ]
+        [ span [] [ text (Route.title target) ] ]
 
 
 viewActivePage : Bootstrap -> Model -> Html Msg
@@ -493,23 +466,23 @@ viewActivePage bs model =
             Page.Dashboard.view bs model.issuesPage.issues model.digestsPage.digests
 
         Route.Inputs ->
-            Html.map InputsMsg (Page.Inputs.view model.inputsPage)
+            Html.map InputsMsg (Page.Inputs.view bs model.inputsPage)
 
         Route.Outputs ->
-            Html.map OutputsMsg (Page.Outputs.view model.outputsPage)
+            Html.map OutputsMsg (Page.Outputs.view bs model.outputsPage)
 
         Route.Issues ->
             Html.map IssuesMsg (Page.Issues.view bs model.issuesPage)
 
         Route.Digests ->
-            Html.map DigestsMsg (Page.Digests.view model.digestsPage)
+            Html.map DigestsMsg (Page.Digests.view bs model.digestsPage)
 
         Route.People ->
             Html.map PeopleMsg (Page.People.view bs model.peoplePage)
 
         Route.NotFound ->
             div [ class "page-wrap" ]
-                [ Ui.pageHeader "Page Not Found" "The requested desk view does not exist." []
+                [ Ui.pageHeader "Page Not Found" "This page does not exist." []
                 , div [ class "card" ]
                     [ a [ Route.href Route.Dashboard, class "btn btn-primary" ] [ text "Back to Dashboard" ] ]
                 ]

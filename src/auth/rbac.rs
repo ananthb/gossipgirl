@@ -3,7 +3,7 @@
 //! Domain rules:
 //! - Admins have full access to all inputs, outputs, issues, digests, and people.
 //! - Non-admins receive explicit read-only grants on inputs (`input_permissions`)
-//!   and write-only `can_draft` / `can_publish` grants on outputs (`output_permissions`).
+//!   and separate draft, publish and subscriber management grants on mailing lists.
 //! - `can_publish` implies `can_draft` for viewing/editing readiness, while
 //!   `can_draft` alone never grants publish rights.
 
@@ -26,19 +26,25 @@ pub enum RbacError {
     InputReadDenied,
     OutputDraftDenied,
     OutputPublishDenied,
+    SubscriberManageDenied,
 }
 
 impl RbacError {
     pub fn into_response(self) -> Result<Response> {
         let (code, message) = match self {
             Self::AdminRequired => ("admin_required", "Administrator role is required."),
-            Self::InputReadDenied => ("forbidden", "You do not have read access to this input."),
-            Self::OutputDraftDenied => {
-                ("forbidden", "You do not have draft access to this output.")
-            }
+            Self::InputReadDenied => ("forbidden", "You do not have read access to this feed."),
+            Self::OutputDraftDenied => (
+                "forbidden",
+                "You do not have draft access to this subscriber list.",
+            ),
+            Self::SubscriberManageDenied => (
+                "forbidden",
+                "You cannot manage subscribers on this subscriber list.",
+            ),
             Self::OutputPublishDenied => (
                 "forbidden",
-                "You do not have publish access to this output.",
+                "You do not have publish access to this subscriber list.",
             ),
         };
         json_error(code, message, 403)
@@ -78,6 +84,15 @@ impl Principal {
             || self
                 .permissions
                 .output_publish_ids
+                .iter()
+                .any(|id| id == output_id)
+    }
+
+    pub fn can_manage_subscribers(&self, output_id: &str) -> bool {
+        self.is_admin()
+            || self
+                .permissions
+                .subscriber_manage_ids
                 .iter()
                 .any(|id| id == output_id)
     }
@@ -145,6 +160,7 @@ mod tests {
         assert!(p.require_input_read("any-input").is_ok());
         assert!(p.require_output_draft("any-output").is_ok());
         assert!(p.require_output_publish("any-output").is_ok());
+        assert!(p.can_manage_subscribers("any-output"));
     }
 
     #[test]
@@ -155,6 +171,7 @@ mod tests {
                 input_read_ids: vec!["in-a".to_string()],
                 output_draft_ids: vec!["out-a".to_string()],
                 output_publish_ids: vec![],
+                subscriber_manage_ids: vec![],
             },
         );
         assert_eq!(p.require_admin(), Err(RbacError::AdminRequired));
@@ -182,14 +199,31 @@ mod tests {
                 input_read_ids: vec![],
                 output_draft_ids: vec![],
                 output_publish_ids: vec!["out-pub".to_string()],
+                subscriber_manage_ids: vec![],
             },
         );
         assert!(p.require_output_publish("out-pub").is_ok());
+        assert!(!p.can_manage_subscribers("out-pub"));
         assert!(p.require_output_draft("out-pub").is_ok());
         assert_eq!(
             p.require_output_publish("out-other"),
             Err(RbacError::OutputPublishDenied)
         );
+    }
+
+    #[test]
+    fn subscriber_grants_do_not_allow_sending_or_access_to_other_lists() {
+        let p = build_principal(
+            sample_user(UserRole::Editor),
+            UserPermissions {
+                subscriber_manage_ids: vec!["readers".to_string()],
+                ..UserPermissions::default()
+            },
+        );
+        assert!(p.can_manage_subscribers("readers"));
+        assert!(!p.can_manage_subscribers("other"));
+        assert!(!p.can_draft_output("readers"));
+        assert!(!p.can_publish_output("readers"));
     }
 
     #[test]
