@@ -105,7 +105,7 @@ pub async fn run_scheduled(env: &Env) -> Result<()> {
     let started_at = now_iso();
 
     let rows = db
-        .prepare(&format!("{DIGEST_QUERY} WHERE d.enabled = 1"))
+        .prepare(format!("{DIGEST_QUERY} WHERE d.enabled = 1"))
         .all()
         .await?
         .results::<serde_json::Value>()?;

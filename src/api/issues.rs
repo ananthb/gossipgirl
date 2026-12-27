@@ -66,7 +66,7 @@ const ISSUE_QUERY: &str = "SELECT i.*, \
     FROM issues i";
 
 async fn get_issue(db: &D1Database, id: &str) -> Result<Option<serde_json::Value>> {
-    db.prepare(&format!("{ISSUE_QUERY} WHERE i.id = ?"))
+    db.prepare(format!("{ISSUE_QUERY} WHERE i.id = ?"))
         .bind(&[id.into()])?
         .first(None)
         .await
@@ -109,7 +109,7 @@ pub async fn list(req: &Request, db: &D1Database, principal: &Principal) -> Resu
     }
 
     let rows = db
-        .prepare(&format!("{ISSUE_QUERY} ORDER BY i.created_at DESC"))
+        .prepare(format!("{ISSUE_QUERY} ORDER BY i.created_at DESC"))
         .all()
         .await?
         .results::<serde_json::Value>()?;

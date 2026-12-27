@@ -77,7 +77,7 @@ fn require_access(
 }
 
 async fn load_digest(db: &D1Database, id: &str) -> Result<Option<serde_json::Value>> {
-    db.prepare(&format!("{DIGEST_QUERY} WHERE d.id = ?"))
+    db.prepare(format!("{DIGEST_QUERY} WHERE d.id = ?"))
         .bind(&[id.into()])?
         .first::<serde_json::Value>(None)
         .await
@@ -118,7 +118,7 @@ async fn row_to_json(db: &D1Database, row: &serde_json::Value) -> Result<serde_j
 
 pub async fn list(db: &D1Database, principal: &Principal) -> Result<Response> {
     let rows = db
-        .prepare(&format!("{DIGEST_QUERY} ORDER BY d.name ASC"))
+        .prepare(format!("{DIGEST_QUERY} ORDER BY d.name ASC"))
         .all()
         .await?
         .results::<serde_json::Value>()?;

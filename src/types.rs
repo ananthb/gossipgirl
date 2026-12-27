@@ -59,6 +59,7 @@ pub struct UserPermissions {
 
 /// Supported delivery channels for Sender Accounts, Contact Endpoints, and Variants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::enum_variant_names)]
 pub enum Channel {
     #[serde(rename = "email")]
     Email,
