@@ -38,7 +38,7 @@ viewStats bootstrap =
     div [ class "stat-grid" ]
         [ statCard Route.Inputs "Feeds" s.inputs
         , statCard Route.Outputs "Subscriber Lists" s.outputs
-        , statCard Route.People "Subscribers" s.subscribers
+        , statCard Route.Subscribers "Subscribers" s.subscribers
         , statCard Route.Issues "Campaigns" s.issues
         , statCard Route.Digests "Digests" s.digests
         ]
@@ -158,7 +158,8 @@ viewQuickLinks =
         , div [ class "row-actions" ]
             [ a [ Route.href Route.Inputs, class "btn" ] [ text "Manage Feeds" ]
             , a [ Route.href Route.Outputs, class "btn" ] [ text "Subscriber Lists & Channels" ]
-            , a [ Route.href Route.People, class "btn" ] [ text "Subscribers & Team" ]
+            , a [ Route.href Route.Subscribers, class "btn" ] [ text "Subscribers" ]
+            , a [ Route.href Route.Team, class "btn" ] [ text "Team" ]
             ]
         ]
 
