@@ -2,10 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Authenticated team user role.
+/// Authenticated team user role within a tenant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UserRole {
+    Owner,
     Admin,
     Editor,
     Viewer,
@@ -14,6 +15,7 @@ pub enum UserRole {
 impl UserRole {
     pub fn from_db(s: &str) -> Self {
         match s {
+            "owner" => Self::Owner,
             "admin" => Self::Admin,
             "viewer" => Self::Viewer,
             _ => Self::Editor,
@@ -22,6 +24,7 @@ impl UserRole {
 
     pub fn as_db(self) -> &'static str {
         match self {
+            Self::Owner => "owner",
             Self::Admin => "admin",
             Self::Editor => "editor",
             Self::Viewer => "viewer",
@@ -29,8 +32,20 @@ impl UserRole {
     }
 
     pub fn is_admin(self) -> bool {
-        matches!(self, Self::Admin)
+        matches!(self, Self::Owner | Self::Admin)
     }
+}
+
+/// Organization / workspace tenant.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tenant {
+    pub id: String,
+    pub name: String,
+    pub slug: String,
+    pub plan: String,
+    pub credits: i64,
+    pub role: UserRole,
 }
 
 /// Team user account.
@@ -41,6 +56,7 @@ pub struct User {
     pub oidc_sub: Option<String>,
     pub email: String,
     pub name: Option<String>,
+    pub is_superadmin: bool,
     pub role: UserRole,
     pub created_at: String,
     pub updated_at: String,

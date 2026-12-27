@@ -11,7 +11,7 @@ use crate::db::{
 use crate::email::render::{
     markdown_to_html, wrap_html_branded, wrap_text, EmailBranding, EmailFooter,
 };
-use crate::email::{format_from, CloudflareEmailTransport, EmailTransport, OutboundEmail};
+use crate::email::{format_from, send_via_email_account, OutboundEmail};
 use crate::helpers::{
     app_name, env_opt, generate_id, json_error, json_response, normalize_email, now_iso,
     public_base_url,
@@ -67,9 +67,13 @@ const ISSUE_QUERY: &str = "SELECT i.*, \
      FROM issue_variants v WHERE v.issue_id = i.id) AS variants_json \
     FROM issues i";
 
-async fn get_issue(db: &D1Database, id: &str) -> Result<Option<serde_json::Value>> {
-    db.prepare(format!("{ISSUE_QUERY} WHERE i.id = ?"))
-        .bind(&[id.into()])?
+async fn get_issue(
+    db: &D1Database,
+    tenant_id: &str,
+    id: &str,
+) -> Result<Option<serde_json::Value>> {
+    db.prepare(format!("{ISSUE_QUERY} WHERE i.id = ? AND i.tenant_id = ?"))
+        .bind(&[id.into(), tenant_id.into()])?
         .first(None)
         .await
 }
@@ -111,7 +115,10 @@ pub async fn list(req: &Request, db: &D1Database, principal: &Principal) -> Resu
     }
 
     let rows = db
-        .prepare(format!("{ISSUE_QUERY} ORDER BY i.created_at DESC"))
+        .prepare(format!(
+            "{ISSUE_QUERY} WHERE i.tenant_id = ? ORDER BY i.created_at DESC"
+        ))
+        .bind(&[principal.tenant_id.as_str().into()])?
         .all()
         .await?
         .results::<serde_json::Value>()?;
@@ -153,7 +160,7 @@ pub async fn update(
     principal: &Principal,
     id: &str,
 ) -> Result<Response> {
-    let Some(existing) = get_issue(db, id).await? else {
+    let Some(existing) = get_issue(db, &principal.tenant_id, id).await? else {
         return json_error("not_found", "Campaign not found.", 404);
     };
     for id in output_ids(&existing)? {
@@ -189,7 +196,7 @@ async fn save(
     if body.subject.trim().is_empty() {
         return json_error("invalid_body", "Subject is required.", 400);
     }
-    if !lists_exist(db, &ids).await? {
+    if !lists_exist(db, &principal.tenant_id, &ids).await? {
         return json_error("not_found", "Mailing list not found.", 404);
     }
 
@@ -207,12 +214,14 @@ async fn save(
         id.clone().into(),
     ];
     let statement = if let Some(row) = &existing {
+        bindings.push(principal.tenant_id.as_str().into());
         bindings.push(row_str(row, "updated_at").into());
-        db.prepare("UPDATE issues SET output_id = ?, subject = ?, body_markdown = ?, body_html = ?, updated_at = ? WHERE id = ? AND status = 'draft' AND updated_at = ?")
+        db.prepare("UPDATE issues SET output_id = ?, subject = ?, body_markdown = ?, body_html = ?, updated_at = ? WHERE id = ? AND tenant_id = ? AND status = 'draft' AND updated_at = ?")
     } else {
+        bindings.push(principal.tenant_id.as_str().into());
         bindings.push(principal.user.id.clone().into());
         bindings.push(now.into());
-        db.prepare("INSERT INTO issues (output_id, subject, body_markdown, body_html, updated_at, id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        db.prepare("INSERT INTO issues (output_id, subject, body_markdown, body_html, updated_at, id, tenant_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
     };
     let mut statements = vec![statement.bind(&bindings)?];
     statements.extend(target_statements(db, "issue_outputs", &id, &ids)?);
@@ -261,7 +270,7 @@ async fn save(
             409,
         );
     }
-    let row = get_issue(db, &id)
+    let row = get_issue(db, &principal.tenant_id, &id)
         .await?
         .ok_or_else(|| Error::from("Campaign not found"))?;
     json_response(
@@ -271,7 +280,7 @@ async fn save(
 }
 
 pub async fn delete(db: &D1Database, principal: &Principal, id: &str) -> Result<Response> {
-    let existing = get_issue(db, id).await?;
+    let existing = get_issue(db, &principal.tenant_id, id).await?;
     let Some(existing) = existing else {
         return json_error("not_found", "Campaign not found.", 404);
     };
@@ -289,8 +298,12 @@ pub async fn delete(db: &D1Database, principal: &Principal, id: &str) -> Result<
     }
 
     let result = db
-        .prepare("DELETE FROM issues WHERE id = ? AND status != 'sending' AND updated_at = ?")
-        .bind(&[id.into(), row_str(&existing, "updated_at").into()])?
+        .prepare("DELETE FROM issues WHERE id = ? AND tenant_id = ? AND status != 'sending' AND updated_at = ?")
+        .bind(&[
+            id.into(),
+            principal.tenant_id.as_str().into(),
+            row_str(&existing, "updated_at").into(),
+        ])?
         .run()
         .await?;
     if result.meta()?.and_then(|meta| meta.changes) != Some(1) {
@@ -310,7 +323,7 @@ pub async fn test_send(
     principal: &Principal,
     id: &str,
 ) -> Result<Response> {
-    let issue = get_issue(db, id).await?;
+    let issue = get_issue(db, &principal.tenant_id, id).await?;
     let Some(issue) = issue else {
         return json_error("not_found", "Campaign not found.", 404);
     };
@@ -337,9 +350,15 @@ pub async fn test_send(
     let output_id = row_str(&issue, "output_id");
     let output = db
         .prepare(
-            "SELECT name, from_name, from_email, reply_to, branding_json FROM outputs WHERE id = ?",
+            "SELECT o.name, o.from_name, o.from_email, o.reply_to, o.branding_json,
+                    a.provider AS acct_provider, a.config_json AS acct_config, a.secret_encrypted AS acct_secret
+             FROM outputs o
+             LEFT JOIN output_accounts oa ON oa.output_id = o.id AND oa.channel = 'email'
+             LEFT JOIN accounts a ON a.id = oa.account_id AND a.enabled = 1
+             WHERE o.id = ? AND o.tenant_id = ?
+             LIMIT 1",
         )
-        .bind(&[output_id.into()])?
+        .bind(&[output_id.into(), principal.tenant_id.as_str().into()])?
         .first::<serde_json::Value>(None)
         .await?
         .ok_or_else(|| Error::from("Subscriber list not found"))?;
@@ -387,7 +406,17 @@ pub async fn test_send(
         headers: vec![("X-GossipGirl-Test".to_string(), "1".to_string())],
     };
 
-    CloudflareEmailTransport::new(env).send(&outbound).await?;
+    let acct_cfg: serde_json::Value = row_opt_str(&output, "acct_config")
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    send_via_email_account(
+        env,
+        row_opt_str(&output, "acct_provider").as_deref(),
+        &acct_cfg,
+        row_opt_str(&output, "acct_secret").as_deref(),
+        &outbound,
+    )
+    .await?;
     json_response(&serde_json::json!({ "ok": true, "to": to }), 200)
 }
 
@@ -397,7 +426,7 @@ pub async fn publish(
     principal: &Principal,
     id: &str,
 ) -> Result<Response> {
-    let issue = get_issue(db, id).await?;
+    let issue = get_issue(db, &principal.tenant_id, id).await?;
     let Some(issue) = issue else {
         return json_error("not_found", "Campaign not found.", 404);
     };
@@ -424,7 +453,7 @@ pub async fn publish(
             409,
         );
     };
-    let updated = get_issue(db, id)
+    let updated = get_issue(db, &principal.tenant_id, id)
         .await?
         .ok_or_else(|| Error::from("Issue disappeared"))?;
 

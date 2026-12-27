@@ -566,10 +566,11 @@ pub async fn handle_signup_config(
         let now = now_iso();
         let exp = now_epoch_secs() + SIGNUP_STATE_TTL_SECS;
         db.prepare(
-            "INSERT INTO signup_states (state, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+            "INSERT INTO signup_states (state, tenant_id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
         )
         .bind(&[
             tok.clone().into(),
+            principal.tenant_id.as_str().into(),
             principal.user.id.clone().into(),
             crate::db::js_i64(exp),
             now.into(),
@@ -629,10 +630,11 @@ pub async fn handle_signup_callback(
     let now_secs = now_epoch_secs();
     let consumed = db
         .prepare(
-            "DELETE FROM signup_states WHERE state = ? AND user_id = ? AND expires_at >= ? RETURNING state",
+            "DELETE FROM signup_states WHERE state = ? AND tenant_id = ? AND user_id = ? AND expires_at >= ? RETURNING state",
         )
         .bind(&[
             body.state.as_str().into(),
+            principal.tenant_id.as_str().into(),
             principal.user.id.as_str().into(),
             crate::db::js_i64(now_secs),
         ])?
@@ -762,10 +764,10 @@ pub async fn handle_signup_callback(
     let new_id = generate_id();
     db.prepare(
         "INSERT INTO accounts (
-            id, name, channel, provider, delivery_mode, external_id, display_address,
+            id, tenant_id, name, channel, provider, delivery_mode, external_id, display_address,
             config_json, secret_encrypted, enabled, status, created_at, updated_at
-        ) VALUES (?, ?, 'whatsapp', 'whatsapp_cloud', 'direct', ?, ?, ?, ?, 1, 'active', ?, ?)
-        ON CONFLICT(channel, external_id) WHERE external_id IS NOT NULL AND external_id != ''
+        ) VALUES (?, ?, ?, 'whatsapp', 'whatsapp_cloud', 'direct', ?, ?, ?, ?, 1, 'active', ?, ?)
+        ON CONFLICT(tenant_id, channel, external_id) WHERE external_id IS NOT NULL AND external_id != ''
         DO UPDATE SET
             name = excluded.name,
             display_address = excluded.display_address,
@@ -777,6 +779,7 @@ pub async fn handle_signup_callback(
     )
     .bind(&[
         new_id.into(),
+        principal.tenant_id.as_str().into(),
         account_name.clone().into(),
         phone_number_id.clone().into(),
         display_phone.clone().into(),

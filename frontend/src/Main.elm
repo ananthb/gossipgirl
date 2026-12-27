@@ -6,9 +6,9 @@ module Main exposing (main)
 import Api
 import Browser
 import Browser.Navigation as Nav
-import Html exposing (Html, a, aside, button, div, h1, header, main_, nav, p, span, text)
-import Html.Attributes exposing (class, disabled, href, type_)
-import Html.Events exposing (onClick)
+import Html exposing (Html, a, aside, button, div, h1, header, main_, nav, option, p, select, span, text)
+import Html.Attributes exposing (class, disabled, href, selected, type_, value)
+import Html.Events exposing (onClick, onInput)
 import Http
 import Page.Dashboard
 import Page.Digests
@@ -48,6 +48,8 @@ type Msg
     | DevLoggedIn (Result Http.Error ())
     | Logout
     | LoggedOut (Result Http.Error ())
+    | SwitchTenant String
+    | SwitchedTenant (Result Http.Error ())
     | InputsMsg Page.Inputs.Msg
     | OutputsMsg Page.Outputs.Msg
     | IssuesMsg Page.Issues.Msg
@@ -184,6 +186,27 @@ update msg model =
               }
             , Api.getBootstrap GotBootstrap
             )
+
+        SwitchTenant tenantId ->
+            ( { model | authBusy = True }
+            , Api.switchTenant tenantId SwitchedTenant
+            )
+
+        SwitchedTenant (Ok ()) ->
+            ( { model
+                | authBusy = False
+                , bootstrap = RemoteData.Loading
+                , inputsPage = Page.Inputs.init
+                , outputsPage = Page.Outputs.init
+                , issuesPage = Page.Issues.init
+                , digestsPage = Page.Digests.init
+                , peoplePage = Page.People.init
+              }
+            , Api.getBootstrap GotBootstrap
+            )
+
+        SwitchedTenant (Err _) ->
+            ( { model | authBusy = False }, Cmd.none )
 
         InputsMsg subMsg ->
             let
@@ -403,6 +426,30 @@ viewShell bs model =
             ]
             [ div [ class "brand" ]
                 [ a [ Route.href Route.Dashboard, class "brand-name" ] [ text bs.appName ]
+                , if List.length bs.tenants > 1 then
+                    div [ Html.Attributes.style "margin-top" "10px" ]
+                        [ select
+                            [ class "select"
+                            , disabled model.authBusy
+                            , onInput SwitchTenant
+                            , Html.Attributes.style "width" "100%"
+                            , Html.Attributes.style "font-size" "13px"
+                            , Html.Attributes.style "padding" "5px 8px"
+                            ]
+                            (List.map
+                                (\t ->
+                                    option
+                                        [ value t.id
+                                        , selected (t.id == bs.tenantId)
+                                        ]
+                                        [ text t.name ]
+                                )
+                                bs.tenants
+                            )
+                        ]
+
+                  else
+                    text ""
                 ]
             , nav [ class "nav-list" ]
                 ([ navLink model.route Route.Dashboard

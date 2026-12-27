@@ -456,11 +456,11 @@ async fn upsert_oidc_user(
     groups: &[String],
 ) -> Result<String> {
     let now = now_iso();
-    let is_admin = email_is_admin(env, email)
+    let is_superadmin = email_is_admin(env, email)
         || env_opt(env, "OIDC_ADMIN_GROUPS").is_some_and(|raw| groups_are_admin(groups, &raw));
     let existing = db
         .prepare(
-            "SELECT id, role FROM users WHERE oidc_sub = ? OR email = ? COLLATE NOCASE LIMIT 1",
+            "SELECT id, is_superadmin FROM users WHERE oidc_sub = ? OR email = ? COLLATE NOCASE LIMIT 1",
         )
         .bind(&[sub.into(), email.into()])?
         .first::<serde_json::Value>(None)
@@ -468,20 +468,15 @@ async fn upsert_oidc_user(
 
     if let Some(row) = existing {
         let id = row_str(&row, "id");
-        let existing_role = row_str(&row, "role");
-        let role = if is_admin {
-            UserRole::Admin.as_db()
-        } else {
-            existing_role.as_str()
-        };
+        let keep_super = is_superadmin || crate::db::row_bool(&row, "is_superadmin");
         db.prepare(
-            "UPDATE users SET oidc_sub = ?, email = ?, name = COALESCE(?, name), role = ?, updated_at = ? WHERE id = ?",
+            "UPDATE users SET oidc_sub = ?, email = ?, name = COALESCE(?, name), is_superadmin = ?, updated_at = ? WHERE id = ?",
         )
         .bind(&[
             sub.into(),
             email.into(),
             js_opt_str(name),
-            role.into(),
+            js_bool(keep_super),
             now.into(),
             id.clone().into(),
         ])?
@@ -491,18 +486,13 @@ async fn upsert_oidc_user(
     }
 
     let total_users = count_query(db, "SELECT COUNT(*) AS cnt FROM users", &[]).await?;
-    let role = if is_admin
+    let superadmin = is_superadmin
         || (env_opt(env, "OIDC_ADMIN_EMAILS").is_none()
             && env_opt(env, "OIDC_ADMIN_GROUPS").is_none()
-            && total_users == 0)
-    {
-        UserRole::Admin
-    } else {
-        UserRole::Viewer
-    };
+            && total_users == 0);
     let id = generate_id();
     db.prepare(
-        "INSERT INTO users (id, oidc_sub, email, name, role, created_at, updated_at) \
+        "INSERT INTO users (id, oidc_sub, email, name, is_superadmin, created_at, updated_at) \
          VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&[
@@ -510,7 +500,7 @@ async fn upsert_oidc_user(
         sub.into(),
         email.into(),
         js_opt_str(name),
-        role.as_db().into(),
+        js_bool(superadmin),
         now.clone().into(),
         now.into(),
     ])?
@@ -541,7 +531,7 @@ async fn apply_group_grants(
         .collect();
 
     let output_rows = db
-        .prepare("SELECT id, slug, name FROM outputs")
+        .prepare("SELECT id, tenant_id, slug, name FROM outputs")
         .all()
         .await?
         .results::<serde_json::Value>()?;
@@ -549,6 +539,10 @@ async fn apply_group_grants(
         .iter()
         .map(|r| (row_str(r, "id"), row_str(r, "slug"), row_str(r, "name")))
         .filter(|(id, _, _)| !id.is_empty())
+        .collect();
+    let output_tenant_map: HashMap<String, String> = output_rows
+        .iter()
+        .map(|r| (row_str(r, "id"), row_str(r, "tenant_id")))
         .collect();
 
     let perms = resolve_group_grants(&grants_json, claims_groups, &all_inputs, &all_outputs)?;
@@ -573,7 +567,22 @@ async fn apply_group_grants(
             output_ids.push(oid.clone());
         }
     }
+    let now = now_iso();
     for oid in &output_ids {
+        if let Some(tid) = output_tenant_map.get(oid) {
+            db.prepare(
+                "INSERT OR IGNORE INTO tenant_members (tenant_id, user_id, role, created_at, updated_at)
+                 VALUES (?, ?, 'editor', ?, ?)",
+            )
+            .bind(&[
+                tid.as_str().into(),
+                user_id.into(),
+                now.as_str().into(),
+                now.as_str().into(),
+            ])?
+            .run()
+            .await?;
+        }
         let can_draft = perms.output_draft_ids.iter().any(|x| x == oid);
         let can_publish = perms.output_publish_ids.iter().any(|x| x == oid);
         let can_manage = perms.subscriber_manage_ids.iter().any(|x| x == oid);
@@ -759,11 +768,11 @@ pub async fn handle_dev_login(mut req: Request, env: Env) -> Result<Response> {
         Some(row) => {
             let id = row_str(&row, "id");
             db.prepare(
-                "UPDATE users SET name = COALESCE(?, name), role = ?, updated_at = ? WHERE id = ?",
+                "UPDATE users SET name = COALESCE(?, name), is_superadmin = ?, updated_at = ? WHERE id = ?",
             )
             .bind(&[
                 js_opt_str(name.as_deref()),
-                role.as_db().into(),
+                js_bool(role.is_admin()),
                 now.into(),
                 id.clone().into(),
             ])?
@@ -774,14 +783,14 @@ pub async fn handle_dev_login(mut req: Request, env: Env) -> Result<Response> {
         None => {
             let id = generate_id();
             db.prepare(
-                "INSERT INTO users (id, oidc_sub, email, name, role, created_at, updated_at) \
+                "INSERT INTO users (id, oidc_sub, email, name, is_superadmin, created_at, updated_at) \
                  VALUES (?, NULL, ?, ?, ?, ?, ?)",
             )
             .bind(&[
                 id.clone().into(),
                 email.clone().into(),
                 js_opt_str(name.as_deref()),
-                role.as_db().into(),
+                js_bool(role.is_admin()),
                 now.clone().into(),
                 now.into(),
             ])?

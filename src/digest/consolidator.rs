@@ -25,6 +25,7 @@ pub const DIGEST_QUERY: &str = "
 #[derive(Clone, Debug)]
 pub struct DigestRecord {
     pub id: String,
+    pub tenant_id: String,
     pub name: String,
     pub input_ids: Vec<String>,
     pub output_ids: Vec<String>,
@@ -42,6 +43,7 @@ impl DigestRecord {
     pub fn from_row(row: &serde_json::Value) -> Result<Self> {
         Ok(Self {
             id: row_str(row, "id"),
+            tenant_id: row_str(row, "tenant_id"),
             name: row_str(row, "name"),
             input_ids: serde_json::from_str(&row_str(row, "input_ids_json"))?,
             output_ids: output_ids(row)?,
@@ -350,11 +352,12 @@ pub async fn run_digest(
             digest.updated_at.clone().into(),
         ])?;
     let issue = db.prepare(
-        "INSERT INTO issues (id, output_id, digest_id, subject, body_markdown, created_at, updated_at)
-         SELECT ?, ?, ?, ?, ?, ?, ? WHERE changes() > 0",
+        "INSERT INTO issues (id, tenant_id, output_id, digest_id, subject, body_markdown, created_at, updated_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE changes() > 0",
     )
     .bind(&[
         issue_id.clone().into(),
+        digest.tenant_id.clone().into(),
         digest.output_ids[0].clone().into(),
         digest.id.clone().into(),
         subject.clone().into(),

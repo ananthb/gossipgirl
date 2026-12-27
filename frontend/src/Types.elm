@@ -12,6 +12,7 @@ module Types exposing
     , Stats
     , Subscriber
     , TeamUser
+    , Tenant
     , TestFetchResult
     , User
     , bootstrapDecoder
@@ -30,6 +31,7 @@ module Types exposing
     , senderAccountDecoder
     , subscriberDecoder
     , teamUserDecoder
+    , tenantDecoder
     , testFetchResultDecoder
     )
 
@@ -39,12 +41,24 @@ module Types exposing
 import Json.Decode as D exposing (Decoder)
 
 
+type alias Tenant =
+    { id : String
+    , name : String
+    , slug : String
+    , plan : String
+    , credits : Int
+    , role : String
+    }
+
+
 type alias Bootstrap =
     { appName : String
     , authenticated : Bool
     , devMode : Bool
     , whatsappEnabled : Bool
     , loginUrl : String
+    , tenantId : String
+    , tenants : List Tenant
     , user : Maybe User
     , permissions : Permissions
     , stats : Stats
@@ -306,6 +320,17 @@ andMap =
 -- DECODERS
 
 
+tenantDecoder : Decoder Tenant
+tenantDecoder =
+    D.succeed Tenant
+        |> andMap (D.field "id" D.string)
+        |> andMap (optFieldEither "name" "name" D.string "")
+        |> andMap (optFieldEither "slug" "slug" D.string "")
+        |> andMap (optFieldEither "plan" "plan" D.string "free")
+        |> andMap (optFieldEither "credits" "credits" D.int 0)
+        |> andMap (optFieldEither "role" "role" D.string "editor")
+
+
 bootstrapDecoder : Decoder Bootstrap
 bootstrapDecoder =
     D.succeed Bootstrap
@@ -314,6 +339,8 @@ bootstrapDecoder =
         |> andMap (optFieldEither "devMode" "dev_mode" D.bool False)
         |> andMap (optFieldEither "whatsappEnabled" "whatsapp_enabled" D.bool False)
         |> andMap (optFieldEither "loginUrl" "login_url" D.string "/auth/login")
+        |> andMap (optFieldEither "tenantId" "tenant_id" D.string "")
+        |> andMap (optFieldEither "tenants" "tenants" (D.list tenantDecoder) [])
         |> andMap (maybeFieldEither "user" "user" userDecoder)
         |> andMap (optFieldEither "permissions" "permissions" permissionsDecoder emptyPermissions)
         |> andMap (optFieldEither "stats" "stats" statsDecoder { inputs = 0, outputs = 0, subscribers = 0, issues = 0, digests = 0 })
@@ -323,7 +350,7 @@ adminDecoder : Decoder Bool
 adminDecoder =
     D.oneOf
         [ fieldEither "isAdmin" "is_admin" D.bool
-        , D.field "role" D.string |> D.map ((==) "admin")
+        , D.field "role" D.string |> D.map (\r -> r == "admin" || r == "owner")
         , D.succeed False
         ]
 

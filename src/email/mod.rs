@@ -5,7 +5,7 @@ pub mod render;
 
 use worker::*;
 
-pub use cloudflare::CloudflareEmailTransport;
+pub use cloudflare::send_via_email_account;
 
 /// Structured outbound email passed to an [`EmailTransport`].
 #[derive(Clone, Debug)]

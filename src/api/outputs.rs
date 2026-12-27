@@ -99,7 +99,8 @@ async fn row_to_json(db: &D1Database, row: &serde_json::Value) -> Result<serde_j
 
 pub async fn list(db: &D1Database, principal: &Principal) -> Result<Response> {
     let rows = db
-        .prepare("SELECT * FROM outputs ORDER BY name ASC")
+        .prepare("SELECT * FROM outputs WHERE tenant_id = ? ORDER BY name ASC")
+        .bind(&[principal.tenant_id.as_str().into()])?
         .all()
         .await?
         .results::<serde_json::Value>()?;
@@ -176,11 +177,12 @@ pub async fn create(
     let now = now_iso();
     let mut stmts = vec![db
         .prepare(
-            "INSERT INTO outputs (id, name, slug, description, from_name, from_email, reply_to, double_optin, public_signup, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO outputs (id, tenant_id, name, slug, description, from_name, from_email, reply_to, double_optin, public_signup, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&[
             id.clone().into(),
+            principal.tenant_id.as_str().into(),
             name.into(),
             slug.into(),
             body.description.trim().into(),
@@ -202,11 +204,12 @@ pub async fn create(
         .to_string();
         stmts.push(
             db.prepare(
-                "INSERT INTO accounts (id, name, channel, provider, delivery_mode, external_id, display_address, config_json, secret_encrypted, enabled, status, created_at, updated_at)
-                 VALUES (?, ?, 'email', 'cloudflare_email', 'direct', NULL, ?, ?, NULL, 1, 'active', ?, ?)",
+                "INSERT INTO accounts (id, tenant_id, name, channel, provider, delivery_mode, external_id, display_address, config_json, secret_encrypted, enabled, status, created_at, updated_at)
+                 VALUES (?, ?, ?, 'email', 'cloudflare_email', 'direct', NULL, ?, ?, NULL, 1, 'active', ?, ?)",
             )
             .bind(&[
                 acct_id.clone().into(),
+                principal.tenant_id.as_str().into(),
                 format!("{name} (Email)").into(),
                 from_email.into(),
                 cfg.clone().into(),
@@ -228,9 +231,14 @@ pub async fn create(
                 stmts.push(
                     db.prepare(
                         "INSERT OR IGNORE INTO output_accounts (output_id, account_id, channel, config_json, created_at)
-                         SELECT ?1, id, channel, config_json, ?2 FROM accounts WHERE id = ?3",
+                         SELECT ?1, id, channel, config_json, ?2 FROM accounts WHERE id = ?3 AND tenant_id = ?4",
                     )
-                    .bind(&[id.clone().into(), now.clone().into(), trimmed.into()])?,
+                    .bind(&[
+                        id.clone().into(),
+                        now.clone().into(),
+                        trimmed.into(),
+                        principal.tenant_id.as_str().into(),
+                    ])?,
                 );
             }
         }
@@ -238,8 +246,8 @@ pub async fn create(
     db.batch(stmts).await?;
 
     let row = db
-        .prepare("SELECT * FROM outputs WHERE id = ?")
-        .bind(&[id.into()])?
+        .prepare("SELECT * FROM outputs WHERE id = ? AND tenant_id = ?")
+        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
         .first::<serde_json::Value>(None)
         .await?
         .ok_or_else(|| Error::from("Created output not found"))?;
@@ -256,8 +264,8 @@ pub async fn update(
         return e.into_response();
     }
     let existing = db
-        .prepare("SELECT * FROM outputs WHERE id = ?")
-        .bind(&[id.into()])?
+        .prepare("SELECT * FROM outputs WHERE id = ? AND tenant_id = ?")
+        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
         .first::<serde_json::Value>(None)
         .await?;
     let Some(existing) = existing else {
@@ -310,7 +318,7 @@ pub async fn update(
 
     let now = now_iso();
     let result = db.prepare(
-        "UPDATE outputs SET name = ?, slug = ?, description = ?, from_name = ?, from_email = ?, reply_to = ?, double_optin = ?, public_signup = ?, updated_at = ? WHERE id = ?
+        "UPDATE outputs SET name = ?, slug = ?, description = ?, from_name = ?, from_email = ?, reply_to = ?, double_optin = ?, public_signup = ?, updated_at = ? WHERE id = ? AND tenant_id = ?
          AND NOT EXISTS (SELECT 1 FROM issue_outputs io JOIN issues i ON i.id = io.issue_id
                          WHERE io.output_id = outputs.id AND i.status = 'sending')",
     )
@@ -325,6 +333,7 @@ pub async fn update(
         js_bool(body.public_signup),
         now.into(),
         id.into(),
+        principal.tenant_id.as_str().into(),
     ])?
     .run()
     .await?;
@@ -337,8 +346,8 @@ pub async fn update(
         );
     }
     let row = db
-        .prepare("SELECT * FROM outputs WHERE id = ?")
-        .bind(&[id.into()])?
+        .prepare("SELECT * FROM outputs WHERE id = ? AND tenant_id = ?")
+        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
         .first::<serde_json::Value>(None)
         .await?
         .ok_or_else(|| Error::from("Updated output not found"))?;
@@ -351,11 +360,11 @@ pub async fn delete(db: &D1Database, principal: &Principal, id: &str) -> Result<
     }
     let result = db
         .prepare(
-            "DELETE FROM outputs WHERE id = ?1
+            "DELETE FROM outputs WHERE id = ?1 AND tenant_id = ?2
          AND NOT EXISTS (SELECT 1 FROM issue_outputs WHERE output_id = ?1)
          AND NOT EXISTS (SELECT 1 FROM digest_outputs WHERE output_id = ?1)",
         )
-        .bind(&[id.into()])?
+        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
         .run()
         .await?;
     if result.meta()?.and_then(|meta| meta.changes) != Some(1) {
@@ -392,16 +401,23 @@ pub async fn update_branding(
     let branding_json = serde_json::to_string(&cleaned)
         .map_err(|e| Error::from(format!("branding serialize: {e}")))?;
     let result = db
-        .prepare("UPDATE outputs SET branding_json = ?, updated_at = ? WHERE id = ?")
-        .bind(&[branding_json.into(), now_iso().into(), id.into()])?
+        .prepare(
+            "UPDATE outputs SET branding_json = ?, updated_at = ? WHERE id = ? AND tenant_id = ?",
+        )
+        .bind(&[
+            branding_json.into(),
+            now_iso().into(),
+            id.into(),
+            principal.tenant_id.as_str().into(),
+        ])?
         .run()
         .await?;
     if result.meta()?.and_then(|m| m.changes) != Some(1) {
         return json_error("not_found", "Subscriber list not found.", 404);
     }
     let row = db
-        .prepare("SELECT * FROM outputs WHERE id = ?")
-        .bind(&[id.into()])?
+        .prepare("SELECT * FROM outputs WHERE id = ? AND tenant_id = ?")
+        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
         .first::<serde_json::Value>(None)
         .await?
         .ok_or_else(|| Error::from("Subscriber list disappeared"))?;

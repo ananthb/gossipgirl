@@ -76,9 +76,13 @@ fn require_access(
     Ok(())
 }
 
-async fn load_digest(db: &D1Database, id: &str) -> Result<Option<serde_json::Value>> {
-    db.prepare(format!("{DIGEST_QUERY} WHERE d.id = ?"))
-        .bind(&[id.into()])?
+async fn load_digest(
+    db: &D1Database,
+    tenant_id: &str,
+    id: &str,
+) -> Result<Option<serde_json::Value>> {
+    db.prepare(format!("{DIGEST_QUERY} WHERE d.id = ? AND d.tenant_id = ?"))
+        .bind(&[id.into(), tenant_id.into()])?
         .first::<serde_json::Value>(None)
         .await
 }
@@ -118,7 +122,10 @@ async fn row_to_json(db: &D1Database, row: &serde_json::Value) -> Result<serde_j
 
 pub async fn list(db: &D1Database, principal: &Principal) -> Result<Response> {
     let rows = db
-        .prepare(format!("{DIGEST_QUERY} ORDER BY d.name ASC"))
+        .prepare(format!(
+            "{DIGEST_QUERY} WHERE d.tenant_id = ? ORDER BY d.name ASC"
+        ))
+        .bind(&[principal.tenant_id.as_str().into()])?
         .all()
         .await?
         .results::<serde_json::Value>()?;
@@ -161,7 +168,7 @@ pub async fn update(
     principal: &Principal,
     id: &str,
 ) -> Result<Response> {
-    let Some(row) = load_digest(db, id).await? else {
+    let Some(row) = load_digest(db, &principal.tenant_id, id).await? else {
         return json_error("not_found", "Digest not found.", 404);
     };
     let digest = DigestRecord::from_row(&row)?;
@@ -204,11 +211,11 @@ async fn save(
     let input_ids_json = serde_json::to_string(&body.input_ids)?;
     let feeds = count_query(
         db,
-        "SELECT COUNT(*) AS cnt FROM inputs WHERE id IN (SELECT value FROM json_each(?))",
-        &[input_ids_json.clone().into()],
+        "SELECT COUNT(*) AS cnt FROM inputs WHERE tenant_id = ? AND id IN (SELECT value FROM json_each(?))",
+        &[principal.tenant_id.as_str().into(), input_ids_json.clone().into()],
     )
     .await?;
-    if feeds != body.input_ids.len() as i64 || !lists_exist(db, &ids).await? {
+    if feeds != body.input_ids.len() as i64 || !lists_exist(db, &principal.tenant_id, &ids).await? {
         return json_error(
             "not_found",
             "A selected feed or mailing list was not found.",
@@ -231,6 +238,7 @@ async fn save(
         js_bool(body.enabled),
         now.clone().into(),
         id.into(),
+        principal.tenant_id.as_str().into(),
     ];
     let (sql, status) = if let Some(previous) = previous_version {
         values.push(previous.into());
@@ -238,7 +246,7 @@ async fn save(
             "UPDATE digests SET name = ?, input_ids_json = ?, output_id = ?, schedule_cron = ?,
                 window_mode = ?, upcoming_days = ?, use_ai = ?, system_prompt = ?,
                 approval_mode = ?, subject_template = ?, enabled = ?, updated_at = ?
-             WHERE id = ? AND updated_at = ?",
+             WHERE id = ? AND tenant_id = ? AND updated_at = ?",
             200,
         )
     } else {
@@ -246,8 +254,8 @@ async fn save(
         (
             "INSERT INTO digests (name, input_ids_json, output_id, schedule_cron,
                 window_mode, upcoming_days, use_ai, system_prompt, approval_mode,
-                subject_template, enabled, updated_at, id, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                subject_template, enabled, updated_at, id, tenant_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             201,
         )
     };
@@ -261,14 +269,14 @@ async fn save(
             409,
         );
     }
-    let row = load_digest(db, id)
+    let row = load_digest(db, &principal.tenant_id, id)
         .await?
         .ok_or_else(|| Error::from("Digest not found"))?;
     json_response(&row_to_json(db, &row).await?, status)
 }
 
 pub async fn delete(db: &D1Database, principal: &Principal, id: &str) -> Result<Response> {
-    let Some(row) = load_digest(db, id).await? else {
+    let Some(row) = load_digest(db, &principal.tenant_id, id).await? else {
         return json_error("not_found", "Digest not found.", 404);
     };
     let digest = DigestRecord::from_row(&row)?;
@@ -276,8 +284,12 @@ pub async fn delete(db: &D1Database, principal: &Principal, id: &str) -> Result<
         return e.into_response();
     }
     let result = db
-        .prepare("DELETE FROM digests WHERE id = ? AND updated_at = ?")
-        .bind(&[id.into(), row_str(&row, "updated_at").into()])?
+        .prepare("DELETE FROM digests WHERE id = ? AND tenant_id = ? AND updated_at = ?")
+        .bind(&[
+            id.into(),
+            principal.tenant_id.as_str().into(),
+            row_str(&row, "updated_at").into(),
+        ])?
         .run()
         .await?;
     if result.meta()?.and_then(|meta| meta.changes) != Some(1) {
@@ -296,7 +308,7 @@ pub async fn dry_run(
     principal: &Principal,
     id: &str,
 ) -> Result<Response> {
-    let Some(row) = load_digest(db, id).await? else {
+    let Some(row) = load_digest(db, &principal.tenant_id, id).await? else {
         return json_error("not_found", "Digest not found.", 404);
     };
     let digest = DigestRecord::from_row(&row)?;

@@ -68,9 +68,9 @@ fn default_provider_for(channel: Channel) -> &'static str {
 }
 
 pub async fn list(db: &D1Database, principal: &Principal) -> Result<Response> {
-    let _ = principal;
     let rows = db
-        .prepare("SELECT * FROM accounts ORDER BY created_at DESC")
+        .prepare("SELECT * FROM accounts WHERE tenant_id = ? ORDER BY created_at DESC")
+        .bind(&[principal.tenant_id.as_str().into()])?
         .all()
         .await?
         .results::<serde_json::Value>()?;
@@ -125,9 +125,16 @@ pub async fn create(
         .unwrap_or_else(|| default_provider_for(channel));
     if !matches!(
         provider,
-        "cloudflare_email" | "whatsapp_cloud" | "whatsapp_channel"
+        "cloudflare_email" | "cloudflare_api" | "whatsapp_cloud" | "whatsapp_channel"
     ) {
         return json_error("invalid_provider", "Unsupported account provider.", 400);
+    }
+    if provider == "cloudflare_api" && channel != Channel::Email {
+        return json_error(
+            "invalid_provider",
+            "cloudflare_api is only valid for email accounts.",
+            400,
+        );
     }
     let delivery_mode = if channel.is_broadcast() {
         "broadcast"
@@ -194,6 +201,26 @@ pub async fn create(
         );
     }
 
+    if provider == "cloudflare_api" {
+        let cf_acct = config
+            .get("accountId")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let has_secret = body
+            .secret
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        if cf_acct.is_none() || !has_secret {
+            return json_error(
+                "invalid_body",
+                "Cloudflare Email API accounts require config.accountId and an Email Sending Write API token.",
+                400,
+            );
+        }
+    }
+
     let secret_encrypted = match body
         .secret
         .as_deref()
@@ -216,12 +243,13 @@ pub async fn create(
     };
     db.prepare(
         "INSERT INTO accounts (
-            id, name, channel, provider, delivery_mode, external_id, display_address,
+            id, tenant_id, name, channel, provider, delivery_mode, external_id, display_address,
             config_json, secret_encrypted, enabled, status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)",
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)",
     )
     .bind(&[
         id.clone().into(),
+        principal.tenant_id.as_str().into(),
         name.into(),
         channel.as_db().into(),
         provider.into(),
@@ -238,8 +266,8 @@ pub async fn create(
     .await?;
 
     let row = db
-        .prepare("SELECT * FROM accounts WHERE id = ?")
-        .bind(&[id.into()])?
+        .prepare("SELECT * FROM accounts WHERE id = ? AND tenant_id = ?")
+        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
         .first::<serde_json::Value>(None)
         .await?
         .ok_or_else(|| Error::from("Account disappeared"))?;
@@ -257,8 +285,8 @@ pub async fn update(
         return e.into_response();
     }
     let existing = db
-        .prepare("SELECT * FROM accounts WHERE id = ?")
-        .bind(&[id.into()])?
+        .prepare("SELECT * FROM accounts WHERE id = ? AND tenant_id = ?")
+        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
         .first::<serde_json::Value>(None)
         .await?;
     let Some(existing) = existing else {
@@ -322,7 +350,7 @@ pub async fn update(
         "UPDATE accounts
          SET name = ?, external_id = ?, display_address = ?, config_json = ?,
              secret_encrypted = ?, enabled = ?, updated_at = ?
-         WHERE id = ? AND channel = ?",
+         WHERE id = ? AND tenant_id = ? AND channel = ?",
     )
     .bind(&[
         name.into(),
@@ -333,14 +361,15 @@ pub async fn update(
         js_bool(body.enabled),
         now.into(),
         id.into(),
+        principal.tenant_id.as_str().into(),
         channel_str.into(),
     ])?
     .run()
     .await?;
 
     let row = db
-        .prepare("SELECT * FROM accounts WHERE id = ?")
-        .bind(&[id.into()])?
+        .prepare("SELECT * FROM accounts WHERE id = ? AND tenant_id = ?")
+        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
         .first::<serde_json::Value>(None)
         .await?
         .ok_or_else(|| Error::from("Account disappeared"))?;
@@ -353,13 +382,13 @@ pub async fn delete(db: &D1Database, principal: &Principal, id: &str) -> Result<
     }
     let result = db
         .prepare(
-            "DELETE FROM accounts WHERE id = ?1
+            "DELETE FROM accounts WHERE id = ?1 AND tenant_id = ?2
              AND NOT EXISTS (
                  SELECT 1 FROM deliveries d JOIN issues i ON i.id = d.issue_id
                  WHERE d.account_id = ?1 AND i.status = 'sending'
              )",
         )
-        .bind(&[id.into()])?
+        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
         .run()
         .await?;
     if result.meta()?.and_then(|m| m.changes) != Some(1) {
@@ -383,8 +412,8 @@ pub async fn set_output_accounts(
         return e.into_response();
     }
     let exists = db
-        .prepare("SELECT id FROM outputs WHERE id = ?")
-        .bind(&[output_id.into()])?
+        .prepare("SELECT id FROM outputs WHERE id = ? AND tenant_id = ?")
+        .bind(&[output_id.into(), principal.tenant_id.as_str().into()])?
         .first::<serde_json::Value>(None)
         .await?;
     if exists.is_none() {
@@ -416,9 +445,14 @@ pub async fn set_output_accounts(
         stmts.push(
             db.prepare(
                 "INSERT INTO output_accounts (output_id, account_id, channel, config_json, created_at)
-                 SELECT ?1, id, channel, config_json, ?2 FROM accounts WHERE id = ?3",
+                 SELECT ?1, id, channel, config_json, ?2 FROM accounts WHERE id = ?3 AND tenant_id = ?4",
             )
-            .bind(&[output_id.into(), now.clone().into(), acct_id.as_str().into()])?,
+            .bind(&[
+                output_id.into(),
+                now.clone().into(),
+                acct_id.as_str().into(),
+                principal.tenant_id.as_str().into(),
+            ])?,
         );
     }
     db.batch(stmts).await?;

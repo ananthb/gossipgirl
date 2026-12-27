@@ -8,6 +8,7 @@ pub mod issues;
 pub mod media;
 pub mod outputs;
 pub mod people;
+pub mod tenants;
 
 use worker::*;
 
@@ -39,6 +40,21 @@ pub async fn handle(req: Request, env: Env, path: &str) -> Result<Response> {
     let Some(principal) = resolve_principal(&req, &db).await else {
         return json_error("unauthenticated", "Authentication required.", 401);
     };
+
+    if path == "/api/tenants" {
+        return match method {
+            Method::Get => tenants::list(&principal).await,
+            Method::Post => tenants::create(req, &db, &principal).await,
+            _ => json_error("method_not_allowed", "Method not allowed.", 405),
+        };
+    }
+    if path == "/api/tenants/switch" {
+        return if method == Method::Post {
+            tenants::switch(req, &db, &principal).await
+        } else {
+            json_error("method_not_allowed", "Method not allowed.", 405)
+        };
+    }
 
     if path == "/api/inputs" {
         return match method {
@@ -244,6 +260,8 @@ async fn handle_bootstrap(req: &Request, env: &Env) -> Result<Response> {
                 "devMode": dev,
                 "whatsappEnabled": cfg!(feature = "whatsapp"),
                 "loginUrl": "/auth/login",
+                "tenantId": serde_json::Value::Null,
+                "tenants": [],
                 "user": serde_json::Value::Null,
                 "permissions": {
                     "inputReadIds": [],
@@ -265,25 +283,29 @@ async fn handle_bootstrap(req: &Request, env: &Env) -> Result<Response> {
 
     let counts = db.prepare(
         "SELECT
-          (SELECT COUNT(*) FROM inputs i WHERE ?1 OR EXISTS (SELECT 1 FROM input_permissions p
-              WHERE p.user_id = ?2 AND p.input_id = i.id AND p.can_read = 1)) AS inputs,
-          (SELECT COUNT(*) FROM outputs o WHERE ?1 OR EXISTS (SELECT 1 FROM output_permissions p
+          (SELECT COUNT(*) FROM inputs i WHERE i.tenant_id = ?3 AND (?1 OR EXISTS (SELECT 1 FROM input_permissions p
+              WHERE p.user_id = ?2 AND p.input_id = i.id AND p.can_read = 1))) AS inputs,
+          (SELECT COUNT(*) FROM outputs o WHERE o.tenant_id = ?3 AND (?1 OR EXISTS (SELECT 1 FROM output_permissions p
               WHERE p.user_id = ?2 AND p.output_id = o.id
-              AND (p.can_draft OR p.can_publish OR p.can_manage_subscribers))) AS outputs,
-          (SELECT COUNT(*) FROM subscribers s WHERE ?1 OR EXISTS (SELECT 1 FROM endpoint_subscriptions sub
+              AND (p.can_draft OR p.can_publish OR p.can_manage_subscribers)))) AS outputs,
+          (SELECT COUNT(*) FROM subscribers s WHERE s.tenant_id = ?3 AND (?1 OR EXISTS (SELECT 1 FROM endpoint_subscriptions sub
               JOIN output_permissions p ON p.output_id = sub.output_id
-              WHERE sub.subscriber_id = s.id AND p.user_id = ?2 AND p.can_manage_subscribers)) AS subscribers,
-          (SELECT COUNT(*) FROM issues i WHERE ?1 OR (EXISTS (SELECT 1 FROM issue_outputs io WHERE io.issue_id = i.id) AND NOT EXISTS (SELECT 1 FROM issue_outputs io
+              WHERE sub.subscriber_id = s.id AND p.user_id = ?2 AND p.can_manage_subscribers))) AS subscribers,
+          (SELECT COUNT(*) FROM issues i WHERE i.tenant_id = ?3 AND (?1 OR (EXISTS (SELECT 1 FROM issue_outputs io WHERE io.issue_id = i.id) AND NOT EXISTS (SELECT 1 FROM issue_outputs io
               WHERE io.issue_id = i.id AND NOT EXISTS (SELECT 1 FROM output_permissions p
-              WHERE p.user_id = ?2 AND p.output_id = io.output_id AND (p.can_draft OR p.can_publish))))) AS issues,
-          (SELECT COUNT(*) FROM digests d WHERE ?1 OR (EXISTS (SELECT 1 FROM digest_outputs dest WHERE dest.digest_id = d.id)
+              WHERE p.user_id = ?2 AND p.output_id = io.output_id AND (p.can_draft OR p.can_publish)))))) AS issues,
+          (SELECT COUNT(*) FROM digests d WHERE d.tenant_id = ?3 AND (?1 OR (EXISTS (SELECT 1 FROM digest_outputs dest WHERE dest.digest_id = d.id)
          AND NOT EXISTS (SELECT 1 FROM json_each(d.input_ids_json) feed WHERE NOT EXISTS (
              SELECT 1 FROM input_permissions p WHERE p.user_id = ?2 AND p.input_id = feed.value AND p.can_read))
          AND NOT EXISTS (SELECT 1 FROM digest_outputs dest
               WHERE dest.digest_id = d.id AND NOT EXISTS (SELECT 1 FROM output_permissions p
-              WHERE p.user_id = ?2 AND p.output_id = dest.output_id AND (p.can_draft OR p.can_publish))))) AS digests",
+              WHERE p.user_id = ?2 AND p.output_id = dest.output_id AND (p.can_draft OR p.can_publish)))))) AS digests",
     )
-    .bind(&[crate::db::js_bool(p.is_admin()), p.user.id.clone().into()])?
+    .bind(&[
+        crate::db::js_bool(p.is_admin()),
+        p.user.id.clone().into(),
+        p.tenant_id.clone().into(),
+    ])?
     .first::<serde_json::Value>(None).await?
     .ok_or_else(|| Error::from("Missing dashboard counts"))?;
 
@@ -294,11 +316,14 @@ async fn handle_bootstrap(req: &Request, env: &Env) -> Result<Response> {
             "devMode": dev,
             "whatsappEnabled": cfg!(feature = "whatsapp"),
             "loginUrl": "/auth/login",
+            "tenantId": p.tenant_id,
+            "tenants": p.tenants,
             "user": {
                 "id": p.user.id,
                 "email": p.user.email,
                 "name": p.user.name,
-                "role": p.user.role,
+                "role": p.tenant_role,
+                "isSuperadmin": p.user.is_superadmin,
             },
             "permissions": p.permissions,
             "stats": counts,

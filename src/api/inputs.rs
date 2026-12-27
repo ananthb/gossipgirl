@@ -51,7 +51,8 @@ fn row_to_json(row: &serde_json::Value) -> serde_json::Value {
 
 pub async fn list(db: &D1Database, principal: &Principal) -> Result<Response> {
     let rows = db
-        .prepare("SELECT * FROM inputs ORDER BY name ASC")
+        .prepare("SELECT * FROM inputs WHERE tenant_id = ? ORDER BY name ASC")
+        .bind(&[principal.tenant_id.as_str().into()])?
         .all()
         .await?
         .results::<serde_json::Value>()?;
@@ -98,11 +99,12 @@ pub async fn create(
     };
 
     db.prepare(
-        "INSERT INTO inputs (id, name, kind, config_json, secret_encrypted, enabled, last_checked_at, last_status, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
+        "INSERT INTO inputs (id, tenant_id, name, kind, config_json, secret_encrypted, enabled, last_checked_at, last_status, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
     )
     .bind(&[
         id.clone().into(),
+        principal.tenant_id.as_str().into(),
         body.name.trim().into(),
         body.kind.into(),
         config_json.into(),
@@ -115,8 +117,8 @@ pub async fn create(
     .await?;
 
     let row = db
-        .prepare("SELECT * FROM inputs WHERE id = ?")
-        .bind(&[id.into()])?
+        .prepare("SELECT * FROM inputs WHERE id = ? AND tenant_id = ?")
+        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
         .first::<serde_json::Value>(None)
         .await?
         .ok_or_else(|| Error::from("Created input not found"))?;
@@ -134,8 +136,8 @@ pub async fn update(
         return e.into_response();
     }
     let existing = db
-        .prepare("SELECT secret_encrypted FROM inputs WHERE id = ?")
-        .bind(&[id.into()])?
+        .prepare("SELECT secret_encrypted FROM inputs WHERE id = ? AND tenant_id = ?")
+        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
         .first::<serde_json::Value>(None)
         .await?;
     let Some(existing) = existing else {
@@ -160,7 +162,7 @@ pub async fn update(
     let now = now_iso();
 
     db.prepare(
-        "UPDATE inputs SET name = ?, kind = ?, config_json = ?, secret_encrypted = ?, enabled = ?, updated_at = ? WHERE id = ?",
+        "UPDATE inputs SET name = ?, kind = ?, config_json = ?, secret_encrypted = ?, enabled = ?, updated_at = ? WHERE id = ? AND tenant_id = ?",
     )
     .bind(&[
         body.name.trim().into(),
@@ -170,13 +172,14 @@ pub async fn update(
         js_bool(body.enabled),
         now.into(),
         id.into(),
+        principal.tenant_id.as_str().into(),
     ])?
     .run()
     .await?;
 
     let row = db
-        .prepare("SELECT * FROM inputs WHERE id = ?")
-        .bind(&[id.into()])?
+        .prepare("SELECT * FROM inputs WHERE id = ? AND tenant_id = ?")
+        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
         .first::<serde_json::Value>(None)
         .await?
         .ok_or_else(|| Error::from("Updated input not found"))?;
@@ -187,8 +190,8 @@ pub async fn delete(db: &D1Database, principal: &Principal, id: &str) -> Result<
     if let Err(e) = principal.require_admin() {
         return e.into_response();
     }
-    db.prepare("DELETE FROM inputs WHERE id = ?")
-        .bind(&[id.into()])?
+    db.prepare("DELETE FROM inputs WHERE id = ? AND tenant_id = ?")
+        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
         .run()
         .await?;
     json_response(&serde_json::json!({ "ok": true }), 200)
@@ -204,8 +207,8 @@ pub async fn test_input(
         return e.into_response();
     }
     let row = db
-        .prepare("SELECT * FROM inputs WHERE id = ?")
-        .bind(&[id.into()])?
+        .prepare("SELECT * FROM inputs WHERE id = ? AND tenant_id = ?")
+        .bind(&[id.into(), principal.tenant_id.as_str().into()])?
         .first::<serde_json::Value>(None)
         .await?;
     let Some(row) = row else {

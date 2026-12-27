@@ -164,11 +164,11 @@ pub fn target_statements(
     ])
 }
 
-pub async fn lists_exist(db: &D1Database, ids: &[String]) -> Result<bool> {
+pub async fn lists_exist(db: &D1Database, tenant_id: &str, ids: &[String]) -> Result<bool> {
     let count = count_query(
         db,
-        "SELECT COUNT(*) AS cnt FROM outputs WHERE id IN (SELECT value FROM json_each(?))",
-        &[serde_json::to_string(ids)?.into()],
+        "SELECT COUNT(*) AS cnt FROM outputs WHERE tenant_id = ? AND id IN (SELECT value FROM json_each(?))",
+        &[tenant_id.into(), serde_json::to_string(ids)?.into()],
     )
     .await?;
     Ok(count == ids.len() as i64)

@@ -5,11 +5,11 @@ use serde::Serialize;
 use worker::*;
 
 use crate::crypto::{sign_token, signing_secret, verify_token, TokenPurpose};
-use crate::db::{check_rate_limit, row_bool, row_str};
+use crate::db::{check_rate_limit, row_bool, row_opt_str, row_str};
 use crate::email::render::{
     markdown_to_html, wrap_html_branded, wrap_text, EmailBranding, EmailFooter,
 };
-use crate::email::{format_from, CloudflareEmailTransport, EmailTransport, OutboundEmail};
+use crate::email::{format_from, send_via_email_account, OutboundEmail};
 use crate::helpers::{
     app_name, env_opt, escape_html, generate_id, json_error, json_response, normalize_email,
     now_epoch_secs, now_iso, public_base_url, secret_async, sha256_hex,
@@ -411,7 +411,7 @@ async fn handle_post_signup(req: Request, env: &Env) -> Result<Response> {
             );
         };
         db.prepare(
-            "SELECT id, name, slug, description, from_name, from_email, reply_to, double_optin, branding_json \
+            "SELECT id, tenant_id, name, slug, description, from_name, from_email, reply_to, double_optin, branding_json \
              FROM outputs WHERE public_signup = 1 AND lower(name) = ?",
         )
         .bind(&[host.into()])?
@@ -421,7 +421,7 @@ async fn handle_post_signup(req: Request, env: &Env) -> Result<Response> {
     } else {
         let placeholders = vec!["?"; parsed.list_ids.len()].join(", ");
         let sql = format!(
-            "SELECT id, name, slug, description, from_name, from_email, reply_to, double_optin, branding_json \
+            "SELECT id, tenant_id, name, slug, description, from_name, from_email, reply_to, double_optin, branding_json \
              FROM outputs WHERE public_signup = 1 AND id IN ({placeholders})"
         );
         let params: Vec<wasm_bindgen::JsValue> = parsed
@@ -444,10 +444,13 @@ async fn handle_post_signup(req: Request, env: &Env) -> Result<Response> {
         );
     }
 
+    let tenant_id = row_str(&matched_rows[0], "tenant_id");
     let now = now_iso();
     let existing_sub = db
-        .prepare("SELECT id, status FROM subscribers WHERE email = ? COLLATE NOCASE")
-        .bind(&[parsed.email.clone().into()])?
+        .prepare(
+            "SELECT id, status FROM subscribers WHERE tenant_id = ? AND email = ? COLLATE NOCASE",
+        )
+        .bind(&[tenant_id.as_str().into(), parsed.email.clone().into()])?
         .first::<serde_json::Value>(None)
         .await?;
 
@@ -480,11 +483,12 @@ async fn handle_post_signup(req: Request, env: &Env) -> Result<Response> {
         None => {
             let id = generate_id();
             db.prepare(
-                "INSERT INTO subscribers (id, email, name, status, attribs_json, created_at, updated_at) \
-                 VALUES (?, ?, ?, 'enabled', '{}', ?, ?)",
+                "INSERT INTO subscribers (id, tenant_id, email, name, status, attribs_json, created_at, updated_at) \
+                 VALUES (?, ?, ?, ?, 'enabled', '{}', ?, ?)",
             )
             .bind(&[
                 id.clone().into(),
+                tenant_id.as_str().into(),
                 parsed.email.clone().into(),
                 parsed.name.clone().into(),
                 now.clone().into(),
@@ -605,7 +609,35 @@ async fn handle_post_signup(req: Request, env: &Env) -> Result<Response> {
             reply_to,
             headers: vec![("Auto-Submitted".to_string(), "auto-generated".to_string())],
         };
-        CloudflareEmailTransport::new(env).send(&outbound).await?;
+        let first_oid = row_str(first, "id");
+        let acct = db
+            .prepare(
+                "SELECT a.provider, a.config_json, a.secret_encrypted
+                 FROM output_accounts oa
+                 JOIN accounts a ON a.id = oa.account_id
+                 WHERE oa.output_id = ? AND oa.channel = 'email' AND a.enabled = 1
+                 LIMIT 1",
+            )
+            .bind(&[first_oid.into()])?
+            .first::<serde_json::Value>(None)
+            .await?;
+        let acct_cfg: serde_json::Value = acct
+            .as_ref()
+            .and_then(|r| row_opt_str(r, "config_json"))
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        send_via_email_account(
+            env,
+            acct.as_ref()
+                .and_then(|r| row_opt_str(r, "provider"))
+                .as_deref(),
+            &acct_cfg,
+            acct.as_ref()
+                .and_then(|r| row_opt_str(r, "secret_encrypted"))
+                .as_deref(),
+            &outbound,
+        )
+        .await?;
     }
 
     let message = if pending_optin {
@@ -794,7 +826,7 @@ async fn handle_manage(
 
     let db = env.d1("DB")?;
     let subscriber = db
-        .prepare("SELECT email, name FROM subscribers WHERE id = ?")
+        .prepare("SELECT tenant_id, email, name FROM subscribers WHERE id = ?")
         .bind(&[payload.subscriber_id.clone().into()])?
         .first::<serde_json::Value>(None)
         .await?;
@@ -807,15 +839,16 @@ async fn handle_manage(
         );
     };
 
+    let sub_tenant_id = row_str(&subscriber, "tenant_id");
     let all_outputs = db
         .prepare(
             "SELECT o.id, o.name, o.description, s.status \
              FROM outputs o \
              LEFT JOIN subscriptions s ON s.output_id = o.id AND s.subscriber_id = ? \
-             WHERE o.public_signup = 1 OR s.subscriber_id IS NOT NULL \
+             WHERE o.tenant_id = ? AND (o.public_signup = 1 OR s.subscriber_id IS NOT NULL) \
              ORDER BY o.name ASC",
         )
-        .bind(&[payload.subscriber_id.clone().into()])?
+        .bind(&[payload.subscriber_id.clone().into(), sub_tenant_id.into()])?
         .all()
         .await?
         .results::<serde_json::Value>()?;

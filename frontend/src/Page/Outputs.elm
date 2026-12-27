@@ -36,6 +36,8 @@ type alias Model =
     , showAccountForm : Bool
     , acctName : String
     , acctChannel : String
+    , acctProvider : String
+    , acctAccountId : String
     , acctExternalId : String
     , acctDisplayAddress : String
     , acctWabaId : String
@@ -75,6 +77,8 @@ type Msg
     | ToggleAccountForm
     | SetAcctName String
     | SetAcctChannel String
+    | SetAcctProvider String
+    | SetAcctAccountId String
     | SetAcctExternalId String
     | SetAcctDisplayAddress String
     | SetAcctWabaId String
@@ -111,6 +115,8 @@ init =
     , showAccountForm = False
     , acctName = ""
     , acctChannel = "email"
+    , acctProvider = "cloudflare_email"
+    , acctAccountId = ""
     , acctExternalId = ""
     , acctDisplayAddress = ""
     , acctWabaId = ""
@@ -352,7 +358,25 @@ update msg model =
             ( { model | acctName = v }, Cmd.none )
 
         SetAcctChannel v ->
-            ( { model | acctChannel = v }, Cmd.none )
+            let
+                defaultProv =
+                    case v of
+                        "whatsapp" ->
+                            "whatsapp_cloud"
+
+                        "whatsapp_channel" ->
+                            "whatsapp_channel"
+
+                        _ ->
+                            "cloudflare_email"
+            in
+            ( { model | acctChannel = v, acctProvider = defaultProv }, Cmd.none )
+
+        SetAcctProvider v ->
+            ( { model | acctProvider = v }, Cmd.none )
+
+        SetAcctAccountId v ->
+            ( { model | acctAccountId = v }, Cmd.none )
 
         SetAcctExternalId v ->
             ( { model | acctExternalId = v }, Cmd.none )
@@ -377,6 +401,8 @@ update msg model =
             , Api.createAccount
                 { name = String.trim model.acctName
                 , channel = model.acctChannel
+                , provider = model.acctProvider
+                , accountId = String.trim model.acctAccountId
                 , externalId = String.trim model.acctExternalId
                 , displayAddress = String.trim model.acctDisplayAddress
                 , wabaId = String.trim model.acctWabaId
@@ -393,6 +419,7 @@ update msg model =
                 , savingAccount = False
                 , showAccountForm = False
                 , acctName = ""
+                , acctAccountId = ""
                 , acctExternalId = ""
                 , acctDisplayAddress = ""
                 , acctWabaId = ""
@@ -854,7 +881,15 @@ viewAccountsSection whatsappEnabled model =
                                     (\a ->
                                         tr []
                                             [ td [] [ text a.name ]
-                                            , td [] [ Ui.badge "" (channelLabel a.channel) ]
+                                            , td []
+                                                [ Ui.badge ""
+                                                    (if a.provider == "cloudflare_api" then
+                                                        "Email (CF API)"
+
+                                                     else
+                                                        channelLabel a.channel
+                                                    )
+                                                ]
                                             , td [ class "mono small" ]
                                                 [ text
                                                     (if String.isEmpty a.displayAddress then
@@ -932,6 +967,33 @@ viewAccountForm whatsappEnabled model =
                     ]
                     []
                 ]
+            , if model.acctChannel == "email" then
+                div [ class "field" ]
+                    [ label [] [ text "Email Transport" ]
+                    , select [ class "select", onInput SetAcctProvider ]
+                        [ option [ value "cloudflare_email", selected (model.acctProvider /= "cloudflare_api") ] [ text "Built-in Cloudflare Email Binding" ]
+                        , option [ value "cloudflare_api", selected (model.acctProvider == "cloudflare_api") ] [ text "BYO Cloudflare Account (Email Sending API)" ]
+                        ]
+                    ]
+
+              else
+                text ""
+            , if model.acctChannel == "email" && model.acctProvider == "cloudflare_api" then
+                div [ class "field" ]
+                    [ label [] [ text "Cloudflare Account ID" ]
+                    , input [ class "input", type_ "text", required True, placeholder "32-char Cloudflare Account ID", value model.acctAccountId, onInput SetAcctAccountId ] []
+                    ]
+
+              else
+                text ""
+            , if model.acctChannel == "email" && model.acctProvider == "cloudflare_api" then
+                div [ class "field" ]
+                    [ label [] [ text "Cloudflare API Token (Email Sending Write, encrypted)" ]
+                    , input [ class "input", type_ "password", required True, placeholder "Cloudflare scoped API token", value model.acctSecret, onInput SetAcctSecret ] []
+                    ]
+
+              else
+                text ""
             , if model.acctChannel /= "email" then
                 div [ class "field" ]
                     [ label []
