@@ -276,6 +276,14 @@ async fn handle_bootstrap(req: &Request, env: &Env) -> Result<Response> {
         .var("SUPPORT_EMAIL")
         .map(|v| v.to_string().trim().to_string())
         .unwrap_or_default();
+    let operator_name = env
+        .var("OPERATOR_NAME")
+        .map(|v| v.to_string().trim().to_string())
+        .unwrap_or_default();
+    let operator_url = env
+        .var("OPERATOR_URL")
+        .map(|v| v.to_string().trim().to_string())
+        .unwrap_or_default();
     let db = env.d1("DB")?;
     let principal: Option<Principal> = resolve_principal(req, &db).await;
 
@@ -284,6 +292,8 @@ async fn handle_bootstrap(req: &Request, env: &Env) -> Result<Response> {
             &serde_json::json!({
                 "appName": app,
                 "supportEmail": support_email,
+                "operatorName": operator_name,
+                "operatorUrl": operator_url,
                 "authenticated": false,
                 "devMode": dev,
                 "whatsappEnabled": cfg!(feature = "whatsapp"),
@@ -343,6 +353,8 @@ async fn handle_bootstrap(req: &Request, env: &Env) -> Result<Response> {
         &serde_json::json!({
             "appName": app,
             "supportEmail": support_email,
+            "operatorName": operator_name,
+            "operatorUrl": operator_url,
             "authenticated": true,
             "devMode": dev,
             "whatsappEnabled": cfg!(feature = "whatsapp"),

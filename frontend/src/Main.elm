@@ -476,11 +476,18 @@ viewSignIn bs model =
                   else
                     text ""
                 ]
-            , if not (String.isEmpty bs.supportEmail) then
-                p [ class "muted small", Html.Attributes.style "text-align" "center" ]
-                    [ text "Email support available at "
-                    , a [ href ("mailto:" ++ bs.supportEmail) ] [ text bs.supportEmail ]
-                    , text "."
+            , if not (String.isEmpty bs.supportEmail) || not (String.isEmpty bs.operatorName) then
+                div [ class "muted small", Html.Attributes.style "text-align" "center", Html.Attributes.style "display" "flex", Html.Attributes.style "flex-direction" "column", Html.Attributes.style "gap" "4px" ]
+                    [ if not (String.isEmpty bs.supportEmail) then
+                        p []
+                            [ text "Email support available at "
+                            , a [ href ("mailto:" ++ bs.supportEmail) ] [ text bs.supportEmail ]
+                            , text "."
+                            ]
+
+                      else
+                        text ""
+                    , viewOperatorCredit bs
                     ]
 
               else
@@ -572,6 +579,12 @@ viewShell bs model =
 
                   else
                     text ""
+                , if not (String.isEmpty bs.operatorName) then
+                    div [ class "muted small", Html.Attributes.style "padding" "0 6px" ]
+                        [ viewOperatorCredit bs ]
+
+                  else
+                    text ""
                 ]
             ]
         , div [ class "workspace" ]
@@ -634,6 +647,22 @@ viewOrgBar bs model =
                     [ text (activeOrg |> Maybe.map .name |> Maybe.withDefault "No org") ]
             ]
         ]
+
+
+viewOperatorCredit : Bootstrap -> Html msg
+viewOperatorCredit bs =
+    if String.isEmpty bs.operatorName then
+        text ""
+
+    else if String.isEmpty bs.operatorUrl then
+        p [] [ text ("Brought to you by " ++ bs.operatorName ++ ".") ]
+
+    else
+        p []
+            [ text "Brought to you by "
+            , a [ href bs.operatorUrl ] [ text bs.operatorName ]
+            , text "."
+            ]
 
 
 navLink : Bool -> Route -> String -> Html Msg
