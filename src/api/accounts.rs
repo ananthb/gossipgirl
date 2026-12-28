@@ -337,10 +337,26 @@ pub async fn update(
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .or_else(|| row_opt_str(&existing, "external_id"));
-    let config_json = match body.config {
-        Some(v) => v.to_string(),
-        None => row_str(&existing, "config_json"),
+    let mut config: serde_json::Value = match body.config {
+        Some(v) => v,
+        None => serde_json::from_str(&row_str(&existing, "config_json"))
+            .unwrap_or_else(|_| serde_json::json!({})),
     };
+    if channel_str == "email" {
+        if let Some(obj) = config.as_object_mut() {
+            obj.insert(
+                "fromName".to_string(),
+                serde_json::Value::String(name.to_string()),
+            );
+            if !display_address.is_empty() {
+                obj.insert(
+                    "fromEmail".to_string(),
+                    serde_json::Value::String(display_address.clone()),
+                );
+            }
+        }
+    }
+    let config_json = config.to_string();
     let secret_encrypted = match body
         .secret
         .as_deref()
@@ -370,7 +386,7 @@ pub async fn update(
         name.into(),
         ext_js,
         display_address.into(),
-        config_json.into(),
+        config_json.clone().into(),
         sec_js,
         js_bool(body.enabled),
         now.into(),
@@ -379,6 +395,11 @@ pub async fn update(
     ])?
     .run()
     .await?;
+
+    db.prepare("UPDATE output_accounts SET config_json = ? WHERE account_id = ?")
+        .bind(&[config_json.into(), id.into()])?
+        .run()
+        .await?;
 
     let row = db
         .prepare("SELECT * FROM accounts WHERE id = ?")
