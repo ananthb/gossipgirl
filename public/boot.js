@@ -11,7 +11,9 @@
     document.body.replaceChildren();
   }
 
-  var app = window.Elm.Main.init({ flags: null });
+  var app = window.Elm.Main.init({
+    flags: { origin: window.location.origin || "" },
+  });
 
   window.__gossipgirlBooted = true;
 

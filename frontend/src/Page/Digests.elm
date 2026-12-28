@@ -8,7 +8,9 @@ import Html exposing (Html, button, div, form, h2, h3, input, label, li, option,
 import Html.Attributes exposing (checked, class, disabled, placeholder, required, selected, type_, value)
 import Html.Events exposing (onCheck, onClick, onInput, onSubmit)
 import Http
+import Page.Content
 import RemoteData exposing (WebData)
+import Route
 import Types exposing (Bootstrap, DigestDryRunResult, DigestRule, InputSource, OutputChannel)
 import Ui
 
@@ -224,7 +226,8 @@ update msg model =
 view : Bootstrap -> Model -> Html Msg
 view bootstrap model =
     div [ class "page-wrap" ]
-        [ Ui.pageHeader
+        [ Page.Content.viewSubNav Route.Digests
+        , Ui.pageHeader
             "Digests"
             "A digest checks your feeds on a schedule. It turns matching posts or events into a campaign for review or sends it automatically."
             [ button [ type_ "button", class "btn btn-primary", onClick ToggleForm ]
