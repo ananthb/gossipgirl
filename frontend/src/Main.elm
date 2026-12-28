@@ -516,17 +516,32 @@ viewShell bs model =
             , div [ class "sidebar-footer" ]
                 [ case bs.user of
                     Just u ->
+                        let
+                            trimmedName =
+                                String.trim u.name
+
+                            trimmedEmail =
+                                String.trim u.email
+
+                            hasDistinctName =
+                                not (String.isEmpty trimmedName)
+                                    && (String.toLower trimmedName /= String.toLower trimmedEmail)
+                        in
                         div [ class "user-chip" ]
                             [ span [ class "user-chip-name" ]
                                 [ text
-                                    (if String.isEmpty u.name then
-                                        u.email
+                                    (if hasDistinctName then
+                                        trimmedName
 
                                      else
-                                        u.name
+                                        trimmedEmail
                                     )
                                 ]
-                            , span [ class "user-chip-email" ] [ text u.email ]
+                            , if hasDistinctName then
+                                span [ class "user-chip-email" ] [ text trimmedEmail ]
+
+                              else
+                                text ""
                             , if u.isAdmin then
                                 div [] [ Ui.permBadge "admin" ]
 
@@ -545,7 +560,6 @@ viewShell bs model =
         , div [ class "workspace" ]
             [ header [ class "mobile-bar" ]
                 [ button [ type_ "button", class "btn btn-sm", onClick ToggleDrawer ] [ text "Menu" ]
-                , a [ Route.href Route.Dashboard, class "brand-name" ] [ text bs.appName ]
                 ]
             , viewOrgBar bs model
             , main_ []
