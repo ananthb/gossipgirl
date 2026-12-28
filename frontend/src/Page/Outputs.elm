@@ -62,6 +62,9 @@ type alias Model =
     , acctApiBase : String
     , acctSecret : String
     , savingAccount : Bool
+    , editingAccountId : Maybe String
+    , editAccountName : String
+    , savingAccountEdit : Bool
     , feedback : Maybe ( String, String )
     }
 
@@ -120,6 +123,11 @@ type Msg
     | SetAcctSecret String
     | SubmitCreateAccount
     | CreatedAccount (Result Http.Error SenderAccount)
+    | StartEditAccount SenderAccount
+    | SetEditAccountName String
+    | CancelEditAccount
+    | SaveEditAccount SenderAccount
+    | SavedEditAccount (Result Http.Error SenderAccount)
     | DeleteAccount String
     | DeletedAccount String (Result Http.Error ())
     | DismissFeedback
@@ -164,6 +172,9 @@ init =
     , acctApiBase = ""
     , acctSecret = ""
     , savingAccount = False
+    , editingAccountId = Nothing
+    , editAccountName = ""
+    , savingAccountEdit = False
     , feedback = Nothing
     }
 
@@ -624,6 +635,61 @@ update msg model =
         CreatedAccount (Err err) ->
             ( { model
                 | savingAccount = False
+                , feedback = Just ( "alert-bad", Api.httpErrorToString err )
+              }
+            , Cmd.none
+            )
+
+        StartEditAccount acct ->
+            ( { model
+                | editingAccountId = Just acct.id
+                , editAccountName = acct.name
+                , feedback = Nothing
+              }
+            , Cmd.none
+            )
+
+        SetEditAccountName v ->
+            ( { model | editAccountName = v }, Cmd.none )
+
+        CancelEditAccount ->
+            ( { model | editingAccountId = Nothing, editAccountName = "" }, Cmd.none )
+
+        SaveEditAccount acct ->
+            let
+                trimmed =
+                    String.trim model.editAccountName
+            in
+            if String.isEmpty trimmed then
+                ( { model | feedback = Just ( "alert-bad", "Sender name cannot be empty." ) }, Cmd.none )
+
+            else
+                ( { model | savingAccountEdit = True, feedback = Nothing }
+                , Api.updateAccountName acct trimmed SavedEditAccount
+                )
+
+        SavedEditAccount (Ok updated) ->
+            let
+                replaceAcct a =
+                    if a.id == updated.id then
+                        updated
+
+                    else
+                        a
+            in
+            ( { model
+                | accounts = RemoteData.map (List.map replaceAcct) model.accounts
+                , editingAccountId = Nothing
+                , editAccountName = ""
+                , savingAccountEdit = False
+                , feedback = Just ( "alert-ok", "Updated sender name to \"" ++ updated.name ++ "\"." )
+              }
+            , Api.getOutputs model.orgId GotOutputs
+            )
+
+        SavedEditAccount (Err err) ->
+            ( { model
+                | savingAccountEdit = False
                 , feedback = Just ( "alert-bad", Api.httpErrorToString err )
               }
             , Cmd.none
@@ -1373,8 +1439,27 @@ viewAccountsSection whatsappEnabled model =
                             , tbody []
                                 (List.map
                                     (\a ->
+                                        let
+                                            isEditing =
+                                                model.editingAccountId == Just a.id
+                                        in
                                         tr []
-                                            [ td [] [ text a.name ]
+                                            [ td []
+                                                [ if isEditing then
+                                                    form [ onSubmit (SaveEditAccount a) ]
+                                                        [ input
+                                                            [ class "input filter-input"
+                                                            , type_ "text"
+                                                            , required True
+                                                            , value model.editAccountName
+                                                            , onInput SetEditAccountName
+                                                            ]
+                                                            []
+                                                        ]
+
+                                                  else
+                                                    text a.name
+                                                ]
                                             , td []
                                                 [ Ui.badge ""
                                                     (if a.provider == "cloudflare_api" then
@@ -1395,7 +1480,31 @@ viewAccountsSection whatsappEnabled model =
                                                 ]
                                             , td [] [ Ui.badge "" a.deliveryMode ]
                                             , td []
-                                                [ button [ type_ "button", class "btn btn-sm btn-danger", onClick (DeleteAccount a.id) ] [ text "Delete" ] ]
+                                                [ div [ class "row-actions" ]
+                                                    (if isEditing then
+                                                        [ button
+                                                            [ type_ "button"
+                                                            , class "btn btn-sm btn-primary"
+                                                            , disabled (model.savingAccountEdit || String.isEmpty (String.trim model.editAccountName))
+                                                            , onClick (SaveEditAccount a)
+                                                            ]
+                                                            [ text
+                                                                (if model.savingAccountEdit then
+                                                                    "Saving…"
+
+                                                                 else
+                                                                    "Save"
+                                                                )
+                                                            ]
+                                                        , button [ type_ "button", class "btn btn-sm", onClick CancelEditAccount ] [ text "Cancel" ]
+                                                        ]
+
+                                                     else
+                                                        [ button [ type_ "button", class "btn btn-sm", onClick (StartEditAccount a) ] [ text "Edit" ]
+                                                        , button [ type_ "button", class "btn btn-sm btn-danger", onClick (DeleteAccount a.id) ] [ text "Delete" ]
+                                                        ]
+                                                    )
+                                                ]
                                             ]
                                     )
                                     accts

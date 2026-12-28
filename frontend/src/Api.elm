@@ -30,6 +30,7 @@ module Api exposing
     , setOutputAccounts
     , testInput
     , testSendIssue
+    , updateAccountName
     , updateIssue
     , updateOutputBranding
     , updateUserPermissions
@@ -615,6 +616,25 @@ createAccount payload toMsg =
                             , ( "apiBase", E.string payload.apiBase )
                             ]
                       )
+                    ]
+                )
+        , decoder = Types.senderAccountDecoder
+        , toMsg = toMsg
+        }
+
+
+updateAccountName : SenderAccount -> String -> (Result Http.Error SenderAccount -> msg) -> Cmd msg
+updateAccountName acct newName toMsg =
+    mutateJson
+        { method = "PUT"
+        , url = "/api/accounts/" ++ Url.percentEncode acct.id
+        , body =
+            Http.jsonBody
+                (E.object
+                    [ ( "name", E.string newName )
+                    , ( "channel", E.string acct.channel )
+                    , ( "displayAddress", E.string acct.displayAddress )
+                    , ( "enabled", E.bool True )
                     ]
                 )
         , decoder = Types.senderAccountDecoder
