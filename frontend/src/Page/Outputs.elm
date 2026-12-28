@@ -905,12 +905,31 @@ viewOutputRows origin isAdmin bootstrap allAccounts model item =
             ]
         , td []
             [ if List.isEmpty item.accounts then
-                span [ class "mono small muted" ] [ text item.fromEmail ]
+                div [ class "channel-pills" ]
+                    [ span [ class "channel-pill" ]
+                        [ span [ class "channel-dot" ] []
+                        , span [ class "channel-pill-addr" ] [ text item.fromEmail ]
+                        ]
+                    ]
 
               else
-                div [ class "row-actions" ]
+                div [ class "channel-pills" ]
                     (List.map
-                        (\a -> Ui.badge "badge-ok" (channelLabel a.channel ++ " · " ++ a.displayAddress))
+                        (\a ->
+                            span [ class "channel-pill" ]
+                                [ span [ class "channel-dot" ] []
+                                , span [ class "channel-pill-kind" ] [ text (channelLabel a.channel) ]
+                                , span [ class "channel-pill-addr" ]
+                                    [ text
+                                        (if String.isEmpty a.displayAddress then
+                                            a.externalId
+
+                                         else
+                                            a.displayAddress
+                                        )
+                                    ]
+                                ]
+                        )
                         item.accounts
                     )
             ]

@@ -25,7 +25,6 @@ view bootstrap issuesData digestsData =
             [ viewRecentIssues issuesData
             , viewActiveDigests digestsData
             ]
-        , viewQuickLinks
         ]
 
 
@@ -146,20 +145,6 @@ viewActiveDigests digestsData =
 
             RemoteData.Failure _ ->
                 Ui.emptyState "Could not load digests."
-        ]
-
-
-viewQuickLinks : Html msg
-viewQuickLinks =
-    div [ class "card" ]
-        [ h2 [] [ text "Quick Links" ]
-        , p [ class "muted small" ]
-            [ text "Choose feeds for your content and subscriber lists for the people you reach." ]
-        , div [ class "row-actions" ]
-            [ a [ Route.href Route.Content, class "btn" ] [ text "Content" ]
-            , a [ Route.href Route.Subscribers, class "btn" ] [ text "Subscribers" ]
-            , a [ Route.href Route.Team, class "btn" ] [ text "Team" ]
-            ]
         ]
 
 
