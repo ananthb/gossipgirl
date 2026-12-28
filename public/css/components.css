@@ -71,18 +71,20 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 8px 14px;
+  min-height: 36px;
+  padding: 7px 14px;
   border-radius: var(--r-sm);
   font-size: 13.5px;
   font-weight: 500;
-  line-height: 1.25;
+  line-height: 1;
+  vertical-align: middle;
   white-space: nowrap;
   border: 1px solid var(--line-2);
   background: var(--bg-1);
   color: var(--fg);
   text-decoration: none;
   cursor: pointer;
-  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease);
 }
 
 .btn:hover:not(:disabled) {
@@ -116,7 +118,8 @@
 }
 
 .btn-sm {
-  padding: 6px 11px;
+  min-height: 30px;
+  padding: 5px 11px;
   font-size: 12.5px;
 }
 
@@ -207,7 +210,7 @@ th {
 td {
   padding: 12px;
   border-bottom: 1px solid var(--line);
-  vertical-align: top;
+  vertical-align: middle;
 }
 
 tbody tr:last-child td {
@@ -297,6 +300,17 @@ tbody tr:last-child td {
   border: 1px solid var(--line-2);
   background: var(--bg);
   color: var(--fg);
+}
+
+.select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 34px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%237c7693' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 11px center;
+  background-size: 14px 14px;
+  cursor: pointer;
 }
 
 .filter-bar {
@@ -393,6 +407,7 @@ tr.detail-row > td {
   padding: 0 12px 16px;
   border-bottom: 1px solid var(--line);
   background: color-mix(in oklab, var(--bg-2) 35%, transparent);
+  vertical-align: top;
 }
 
 .detail-panel {

@@ -27,17 +27,21 @@
 }
 
 .brand-name {
-  font-family: var(--font-serif);
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  color: var(--fg);
+  font-family: var(--font-brand);
+  font-size: 26px;
+  font-weight: 400;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  color: var(--brand-pink);
+  text-shadow: var(--brand-glow);
   text-decoration: none;
+  transition: transform var(--dur) var(--ease), filter var(--dur) var(--ease);
 }
 
 .brand-name:hover {
   text-decoration: none;
-  color: var(--accent);
+  color: var(--brand-pink);
+  filter: brightness(1.08);
 }
 
 .nav-list {
@@ -142,13 +146,15 @@
   color: var(--fg-2);
 }
 
-.org-bar-select {
+.org-bar .org-bar-select {
   width: auto;
   min-width: 210px;
   max-width: 280px;
-  padding: 6px 10px;
+  height: 36px;
+  padding: 0 34px 0 12px;
   font-size: 13.5px;
   font-weight: 600;
+  line-height: 34px;
   transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
 }
 
@@ -225,11 +231,12 @@
 
 .page-header {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
   padding-bottom: 16px;
   border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
 }
 
 .page-header-copy {
@@ -281,7 +288,11 @@
 }
 
 .auth-masthead h1 {
-  font-size: 32px;
+  font-family: var(--font-brand);
+  font-weight: 400;
+  font-size: 38px;
+  color: var(--brand-pink);
+  text-shadow: var(--brand-glow);
 }
 
 .auth-actions {

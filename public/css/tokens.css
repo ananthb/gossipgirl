@@ -1,61 +1,63 @@
 /* Design tokens for GossipGirl.
  *
- * Editorial paper & ink aesthetic: warm newsprint paper surface, crisp ink
- * typography, crimson-terracotta editorial accent, and automatic light/dark
- * mode following the device preference.
+ * Light mode: crisp porcelain surfaces, deep ink, and electric neon-pink accents.
+ * Dark mode: midnight velvet canvas, pearl text, and glowing neon-pink accents.
  */
 
 :root {
-  --font-serif: "Newsreader", "Iowan Old Style", "Georgia", "Times New Roman", serif;
-  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-brand: "Pacifico", "Brush Script MT", "Segoe Script", cursive;
+  --font-serif: "Playfair Display", "Iowan Old Style", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
-  /* Editorial paper & ink palette (light). */
-  --bg: #f8f5ef;
-  --bg-1: #fffdf9;
-  --bg-2: #f1ece2;
-  --bg-inset: #e8e1d5;
-  --fg: #1c1917;
-  --fg-1: #44403c;
-  --fg-2: #78716c;
-  --fg-3: #a8a29e;
-  --line: #e4ddd1;
-  --line-2: #d2c8b8;
+  /* Light palette: crisp porcelain & ink. */
+  --bg: #f7f7fb;
+  --bg-1: #ffffff;
+  --bg-2: #f0eff6;
+  --bg-inset: #eceaf3;
+  --fg: #14121f;
+  --fg-1: #3b3750;
+  --fg-2: #6b6682;
+  --fg-3: #9994ad;
+  --line: #e6e4f0;
+  --line-2: #d3cfe3;
 
-  /* Editorial accent (deep vermilion ink). */
-  --accent: #b83b2a;
-  --accent-hover: #9c2f20;
-  --accent-soft: #fae7e4;
-  --accent-fg: #fffaf8;
-  --accent-ring: color-mix(in oklab, var(--accent) 28%, transparent);
+  /* Neon-pink brand & accent. */
+  --brand-pink: #ff2e93;
+  --brand-glow: 0 2px 14px rgba(255, 46, 147, 0.28);
+  --accent: #e11d74;
+  --accent-hover: #be125d;
+  --accent-soft: #fde7f3;
+  --accent-fg: #ffffff;
+  --accent-ring: color-mix(in oklab, var(--accent) 26%, transparent);
 
   /* Semantic & permission tones. */
-  --ok: #2e7d4f;
-  --ok-soft: #e3f3e9;
-  --warn: #b47412;
-  --warn-soft: #fbf0d9;
-  --bad: #c43d2c;
-  --bad-soft: #fbe5e2;
-  --info: #2d62a8;
-  --info-soft: #e3eefb;
+  --ok: #059669;
+  --ok-soft: #d1fae5;
+  --warn: #d97706;
+  --warn-soft: #fef3c7;
+  --bad: #dc2626;
+  --bad-soft: #fee2e2;
+  --info: #4f46e5;
+  --info-soft: #e0e7ff;
 
   /* Permission badge colors: read / draft / publish. */
-  --perm-read: #2d62a8;
-  --perm-read-soft: #e3eefb;
-  --perm-draft: #a36510;
-  --perm-draft-soft: #fbf0d9;
-  --perm-publish: #2e7d4f;
-  --perm-publish-soft: #e3f3e9;
+  --perm-read: #4f46e5;
+  --perm-read-soft: #e0e7ff;
+  --perm-draft: #b45309;
+  --perm-draft-soft: #fef3c7;
+  --perm-publish: #059669;
+  --perm-publish-soft: #d1fae5;
 
   /* Geometry. */
   --r-xs: 4px;
-  --r-sm: 7px;
-  --r-md: 11px;
+  --r-sm: 8px;
+  --r-md: 12px;
   --r-lg: 16px;
   --r-pill: 999px;
 
-  --shadow-sm: 0 1px 2px rgba(28, 25, 23, 0.05), 0 1px 1px rgba(28, 25, 23, 0.03);
-  --shadow-md: 0 8px 24px rgba(28, 25, 23, 0.08), 0 2px 6px rgba(28, 25, 23, 0.04);
+  --shadow-sm: 0 1px 2px rgba(20, 18, 31, 0.05), 0 1px 3px rgba(20, 18, 31, 0.03);
+  --shadow-md: 0 10px 28px rgba(20, 18, 31, 0.08), 0 2px 6px rgba(20, 18, 31, 0.04);
 
   --sidebar-w: 248px;
   --header-h: 58px;
@@ -67,36 +69,43 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #141210;
-    --bg-1: #1c1916;
-    --bg-2: #25211d;
-    --bg-inset: #0e0d0b;
-    --fg: #f4efe6;
-    --fg-1: #cfc6ba;
-    --fg-2: #9b9185;
-    --fg-3: #6c6358;
-    --line: #302a23;
-    --line-2: #433a30;
-    --accent: #e06a56;
-    --accent-hover: #eb806e;
-    --accent-soft: #381e1a;
-    --accent-fg: #1b1210;
-    --ok: #58b97e;
-    --ok-soft: #1a2e22;
-    --warn: #e0a848;
-    --warn-soft: #332710;
-    --bad: #ef7464;
-    --bad-soft: #381e1a;
-    --info: #70a7ee;
-    --info-soft: #172638;
-    --perm-read: #70a7ee;
-    --perm-read-soft: #172638;
-    --perm-draft: #e0a848;
-    --perm-draft-soft: #332710;
-    --perm-publish: #58b97e;
-    --perm-publish-soft: #1a2e22;
+    /* Dark palette: midnight velvet & glowing neon pink. */
+    --bg: #0c0a12;
+    --bg-1: #14111d;
+    --bg-2: #1e192b;
+    --bg-inset: #08060c;
+    --fg: #f8f7fc;
+    --fg-1: #d4cfe6;
+    --fg-2: #938ca8;
+    --fg-3: #635c78;
+    --line: #272238;
+    --line-2: #3a3352;
+
+    --brand-pink: #ff3ea5;
+    --brand-glow: 0 0 14px rgba(255, 62, 165, 0.55), 0 0 28px rgba(255, 62, 165, 0.25);
+    --accent: #ff3ea5;
+    --accent-hover: #ff62b6;
+    --accent-soft: rgba(255, 62, 165, 0.16);
+    --accent-fg: #ffffff;
+
+    --ok: #34d399;
+    --ok-soft: rgba(52, 211, 153, 0.14);
+    --warn: #fbbf24;
+    --warn-soft: rgba(251, 191, 36, 0.15);
+    --bad: #fb7185;
+    --bad-soft: rgba(251, 113, 133, 0.16);
+    --info: #818cf8;
+    --info-soft: rgba(129, 140, 248, 0.16);
+
+    --perm-read: #818cf8;
+    --perm-read-soft: rgba(129, 140, 248, 0.16);
+    --perm-draft: #fbbf24;
+    --perm-draft-soft: rgba(251, 191, 36, 0.15);
+    --perm-publish: #34d399;
+    --perm-publish-soft: rgba(52, 211, 153, 0.14);
+
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
-    --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.55);
+    --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.6);
     color-scheme: dark;
   }
 }
