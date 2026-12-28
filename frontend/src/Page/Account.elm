@@ -4,8 +4,8 @@ module Page.Account exposing (Model, Msg(..), OutMsg(..), init, update, view)
 -}
 
 import Api
-import Html exposing (Html, button, div, form, h2, h3, input, label, option, p, select, span, table, tbody, td, text, th, thead, tr)
-import Html.Attributes exposing (class, disabled, placeholder, required, selected, type_, value)
+import Html exposing (Html, a, button, div, form, h2, h3, input, label, option, p, select, span, table, tbody, td, text, th, thead, tr)
+import Html.Attributes exposing (class, disabled, href, placeholder, required, selected, type_, value)
 import Html.Events exposing (onClick, onInput, onSubmit)
 import Http
 import RemoteData exposing (WebData)
@@ -174,6 +174,18 @@ view bs activeOrgId model =
 
             Nothing ->
                 text ""
+        , if not (String.isEmpty bs.supportEmail) then
+            div [ class "card" ]
+                [ h2 [] [ text "Support" ]
+                , p [ class "muted small" ]
+                    [ text "Email support is available at "
+                    , a [ href ("mailto:" ++ bs.supportEmail) ] [ text bs.supportEmail ]
+                    , text "."
+                    ]
+                ]
+
+          else
+            text ""
         ]
 
 
