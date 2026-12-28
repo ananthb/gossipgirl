@@ -15,7 +15,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 16px;
+  flex-wrap: wrap;
 }
 
 .stat-grid {
@@ -74,10 +75,13 @@
   border-radius: var(--r-sm);
   font-size: 13.5px;
   font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
   border: 1px solid var(--line-2);
   background: var(--bg-1);
   color: var(--fg);
   text-decoration: none;
+  cursor: pointer;
   transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
 
@@ -112,7 +116,7 @@
 }
 
 .btn-sm {
-  padding: 5px 10px;
+  padding: 6px 11px;
   font-size: 12.5px;
 }
 
@@ -201,8 +205,51 @@ tbody tr:last-child td {
 .row-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px 10px;
   flex-wrap: wrap;
+}
+
+.list-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.list-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: var(--r-pill);
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--bg-2);
+  color: var(--fg-1);
+  border: 1px solid var(--line);
+}
+
+.list-chip-muted {
+  opacity: 0.65;
+}
+
+.list-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--fg-2);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 14px;
+  line-height: 1;
+  border-radius: 4px;
+}
+
+.list-chip-remove:hover {
+  color: var(--bad);
+  background: var(--bad-soft);
 }
 
 /* Forms */
@@ -264,9 +311,10 @@ tbody tr:last-child td {
 .form-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   justify-content: flex-end;
-  padding-top: 6px;
+  padding-top: 12px;
+  flex-wrap: wrap;
 }
 
 /* Tabs */

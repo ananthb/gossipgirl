@@ -14,7 +14,8 @@ import Ui
 
 
 type alias Model =
-    { inputs : WebData (List InputSource)
+    { orgId : String
+    , inputs : WebData (List InputSource)
     , showForm : Bool
     , name : String
     , provider : String
@@ -53,7 +54,8 @@ type Msg
 
 init : Model
 init =
-    { inputs = RemoteData.NotAsked
+    { orgId = ""
+    , inputs = RemoteData.NotAsked
     , showForm = False
     , name = ""
     , provider = "github"
@@ -70,10 +72,10 @@ init =
     }
 
 
-load : Model -> ( Model, Cmd Msg )
-load model =
-    ( { model | inputs = RemoteData.Loading }
-    , Api.getInputs GotInputs
+load : String -> Model -> ( Model, Cmd Msg )
+load orgId model =
+    ( { model | orgId = orgId, inputs = RemoteData.Loading }
+    , Api.getInputs orgId GotInputs
     )
 
 
@@ -124,7 +126,8 @@ update msg model =
         SubmitCreate ->
             ( { model | saving = True, feedback = Nothing }
             , Api.createInput
-                { name = String.trim model.name
+                { orgId = model.orgId
+                , name = String.trim model.name
                 , provider = model.provider
                 , baseUrl = String.trim model.baseUrl
                 , repo = String.trim model.repo

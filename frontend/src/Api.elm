@@ -149,9 +149,18 @@ httpErrorToString err =
 -- BOOTSTRAP & AUTH
 
 
-getBootstrap : (Result Http.Error Bootstrap -> msg) -> Cmd msg
-getBootstrap toMsg =
-    getJson "/api/bootstrap" Types.bootstrapDecoder toMsg
+orgQuery : String -> String
+orgQuery orgId =
+    if String.isEmpty orgId then
+        ""
+
+    else
+        "?orgId=" ++ Url.percentEncode orgId
+
+
+getBootstrap : String -> (Result Http.Error Bootstrap -> msg) -> Cmd msg
+getBootstrap orgId toMsg =
+    getJson ("/api/bootstrap" ++ orgQuery orgId) Types.bootstrapDecoder toMsg
 
 
 devLogin : (Result Http.Error () -> msg) -> Cmd msg
@@ -221,13 +230,14 @@ createBillingOrder orgId payload toMsg =
 -- INPUTS
 
 
-getInputs : (Result Http.Error (List InputSource) -> msg) -> Cmd msg
-getInputs toMsg =
-    getJson "/api/inputs" (listOrWrapped "inputs" Types.inputSourceDecoder) toMsg
+getInputs : String -> (Result Http.Error (List InputSource) -> msg) -> Cmd msg
+getInputs orgId toMsg =
+    getJson ("/api/inputs" ++ orgQuery orgId) (listOrWrapped "inputs" Types.inputSourceDecoder) toMsg
 
 
 createInput :
-    { name : String
+    { orgId : String
+    , name : String
     , provider : String
     , baseUrl : String
     , repo : String
@@ -241,7 +251,8 @@ createInput :
 createInput payload toMsg =
     let
         fields =
-            [ ( "name", E.string payload.name )
+            [ ( "orgId", E.string payload.orgId )
+            , ( "name", E.string payload.name )
             , ( "config"
               , E.object
                     [ ( "provider", E.string payload.provider )
@@ -294,13 +305,14 @@ testInput id toMsg =
 -- OUTPUTS
 
 
-getOutputs : (Result Http.Error (List OutputChannel) -> msg) -> Cmd msg
-getOutputs toMsg =
-    getJson "/api/outputs" (listOrWrapped "outputs" Types.outputChannelDecoder) toMsg
+getOutputs : String -> (Result Http.Error (List OutputChannel) -> msg) -> Cmd msg
+getOutputs orgId toMsg =
+    getJson ("/api/outputs" ++ orgQuery orgId) (listOrWrapped "outputs" Types.outputChannelDecoder) toMsg
 
 
 createOutput :
-    { name : String
+    { orgId : String
+    , name : String
     , description : String
     , fromEmail : String
     , optin : String
@@ -314,7 +326,8 @@ createOutput payload toMsg =
         , body =
             Http.jsonBody
                 (E.object
-                    [ ( "name", E.string payload.name )
+                    [ ( "orgId", E.string payload.orgId )
+                    , ( "name", E.string payload.name )
                     , ( "description", E.string payload.description )
                     , ( "fromEmail", E.string payload.fromEmail )
                     , ( "doubleOptin", E.bool (payload.optin == "double") )
@@ -339,9 +352,9 @@ deleteOutput id toMsg =
 -- ISSUES
 
 
-getIssues : (Result Http.Error (List Issue) -> msg) -> Cmd msg
-getIssues toMsg =
-    getJson "/api/issues" (listOrWrapped "issues" Types.issueDecoder) toMsg
+getIssues : String -> (Result Http.Error (List Issue) -> msg) -> Cmd msg
+getIssues orgId toMsg =
+    getJson ("/api/issues" ++ orgQuery orgId) (listOrWrapped "issues" Types.issueDecoder) toMsg
 
 
 createIssue :
@@ -434,9 +447,9 @@ publishIssue id toMsg =
 -- DIGESTS
 
 
-getDigests : (Result Http.Error (List DigestRule) -> msg) -> Cmd msg
-getDigests toMsg =
-    getJson "/api/digests" (listOrWrapped "digests" Types.digestRuleDecoder) toMsg
+getDigests : String -> (Result Http.Error (List DigestRule) -> msg) -> Cmd msg
+getDigests orgId toMsg =
+    getJson ("/api/digests" ++ orgQuery orgId) (listOrWrapped "digests" Types.digestRuleDecoder) toMsg
 
 
 createDigest :
@@ -500,21 +513,36 @@ dryRunDigest id toMsg =
 -- PEOPLE (SUBSCRIBERS & TEAM)
 
 
-getSubscribers : String -> (Result Http.Error (List Subscriber) -> msg) -> Cmd msg
-getSubscribers outputId toMsg =
+getSubscribers : String -> String -> (Result Http.Error (List Subscriber) -> msg) -> Cmd msg
+getSubscribers orgId outputId toMsg =
     let
+        params =
+            (if String.isEmpty orgId then
+                []
+
+             else
+                [ "orgId=" ++ Url.percentEncode orgId ]
+            )
+                ++ (if String.isEmpty outputId then
+                        []
+
+                    else
+                        [ "outputId=" ++ Url.percentEncode outputId ]
+                   )
+
         query =
-            if String.isEmpty outputId then
+            if List.isEmpty params then
                 ""
 
             else
-                "?outputId=" ++ Url.percentEncode outputId
+                "?" ++ String.join "&" params
     in
     getJson ("/api/people/subscribers" ++ query) (listOrWrapped "subscribers" Types.subscriberDecoder) toMsg
 
 
 createSubscriber :
-    { email : String
+    { orgId : String
+    , email : String
     , whatsapp : String
     , name : String
     , outputIds : List String
@@ -528,7 +556,8 @@ createSubscriber payload toMsg =
         , body =
             Http.jsonBody
                 (E.object
-                    [ ( "email", E.string payload.email )
+                    [ ( "orgId", E.string payload.orgId )
+                    , ( "email", E.string payload.email )
                     , ( "whatsapp", E.string payload.whatsapp )
                     , ( "name", E.string payload.name )
                     , ( "output_ids", E.list E.string payload.outputIds )
@@ -543,13 +572,14 @@ createSubscriber payload toMsg =
 -- SENDER ACCOUNTS (EMAIL, WHATSAPP CLOUD API, WHATSAPP CHANNELS)
 
 
-getAccounts : (Result Http.Error (List SenderAccount) -> msg) -> Cmd msg
-getAccounts toMsg =
-    getJson "/api/accounts" (listOrWrapped "accounts" Types.senderAccountDecoder) toMsg
+getAccounts : String -> (Result Http.Error (List SenderAccount) -> msg) -> Cmd msg
+getAccounts orgId toMsg =
+    getJson ("/api/accounts" ++ orgQuery orgId) (listOrWrapped "accounts" Types.senderAccountDecoder) toMsg
 
 
 createAccount :
-    { name : String
+    { orgId : String
+    , name : String
     , channel : String
     , provider : String
     , accountId : String
@@ -569,7 +599,8 @@ createAccount payload toMsg =
         , body =
             Http.jsonBody
                 (E.object
-                    [ ( "name", E.string payload.name )
+                    [ ( "orgId", E.string payload.orgId )
+                    , ( "name", E.string payload.name )
                     , ( "channel", E.string payload.channel )
                     , ( "provider", E.string payload.provider )
                     , ( "externalId", E.string payload.externalId )

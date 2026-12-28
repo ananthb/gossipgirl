@@ -6,9 +6,9 @@ module Main exposing (main)
 import Api
 import Browser
 import Browser.Navigation as Nav
-import Html exposing (Html, a, aside, button, div, h1, header, main_, nav, p, span, text)
-import Html.Attributes exposing (class, disabled, href, type_)
-import Html.Events exposing (onClick)
+import Html exposing (Html, a, aside, button, div, h1, header, main_, nav, option, p, select, span, text)
+import Html.Attributes exposing (class, disabled, href, selected, type_, value)
+import Html.Events exposing (onClick, onInput)
 import Http
 import Page.Account
 import Page.Dashboard
@@ -37,7 +37,7 @@ type alias Model =
     , digestsPage : Page.Digests.Model
     , peoplePage : Page.People.Model
     , accountPage : Page.Account.Model
-    , activeOrgId : Maybe String
+    , activeOrgId : String
     }
 
 
@@ -57,7 +57,7 @@ type Msg
     | DigestsMsg Page.Digests.Msg
     | PeopleMsg Page.People.Msg
     | AccountMsg Page.Account.Msg
-    | ClearOrgFocus
+    | SelectOrg String
 
 
 main : Program () Model Msg
@@ -86,9 +86,9 @@ init _ url key =
       , digestsPage = Page.Digests.init
       , peoplePage = Page.People.init
       , accountPage = Page.Account.init
-      , activeOrgId = Nothing
+      , activeOrgId = ""
       }
-    , Api.getBootstrap GotBootstrap
+    , Api.getBootstrap "" GotBootstrap
     )
 
 
@@ -120,7 +120,7 @@ update msg model =
             case model.bootstrap of
                 RemoteData.Success bs ->
                     if bs.authenticated then
-                        loadForRoute bs nextRoute nextModel
+                        loadForRoute bs model.activeOrgId nextRoute nextModel
 
                     else
                         ( nextModel, Cmd.none )
@@ -132,18 +132,30 @@ update msg model =
             case result of
                 Ok bs ->
                     let
+                        resolvedOrgId =
+                            if not (String.isEmpty model.activeOrgId) && List.any (\o -> o.id == model.activeOrgId) bs.orgs then
+                                model.activeOrgId
+
+                            else
+                                bs.orgs |> List.head |> Maybe.map .id |> Maybe.withDefault ""
+
                         updated =
                             { model
                                 | bootstrap = RemoteData.Success bs
                                 , authBusy = False
                                 , authError = Nothing
+                                , activeOrgId = resolvedOrgId
                             }
                     in
                     if bs.authenticated then
-                        loadForRoute bs updated.route updated
+                        if resolvedOrgId /= model.activeOrgId && not (String.isEmpty resolvedOrgId) then
+                            ( updated, Api.getBootstrap resolvedOrgId GotBootstrap )
+
+                        else
+                            loadForRoute bs resolvedOrgId updated.route updated
 
                     else
-                        ( updated, Cmd.none )
+                        ( { updated | activeOrgId = "" }, Cmd.none )
 
                 Err err ->
                     ( { model
@@ -165,8 +177,8 @@ update msg model =
             )
 
         DevLoggedIn (Ok ()) ->
-            ( { model | bootstrap = RemoteData.Loading }
-            , Api.getBootstrap GotBootstrap
+            ( { model | bootstrap = RemoteData.Loading, activeOrgId = "" }
+            , Api.getBootstrap "" GotBootstrap
             )
 
         DevLoggedIn (Err err) ->
@@ -183,13 +195,14 @@ update msg model =
             ( { model
                 | authBusy = False
                 , bootstrap = RemoteData.Loading
+                , activeOrgId = ""
                 , inputsPage = Page.Inputs.init
                 , outputsPage = Page.Outputs.init
                 , issuesPage = Page.Issues.init
                 , digestsPage = Page.Digests.init
                 , peoplePage = Page.People.init
               }
-            , Api.getBootstrap GotBootstrap
+            , Api.getBootstrap "" GotBootstrap
             )
 
         InputsMsg subMsg ->
@@ -239,18 +252,40 @@ update msg model =
                 Page.Account.NoOut ->
                     ( nextModel, Cmd.map AccountMsg subCmd )
 
-                Page.Account.SetOrgFocus maybeOrg ->
-                    ( { nextModel | activeOrgId = maybeOrg }, Cmd.map AccountMsg subCmd )
+                Page.Account.SelectOrg newOrgId ->
+                    let
+                        ( switchedModel, switchedCmd ) =
+                            switchOrg newOrgId nextModel
+                    in
+                    ( switchedModel, Cmd.batch [ Cmd.map AccountMsg subCmd, switchedCmd ] )
 
                 Page.Account.RefreshBootstrap ->
-                    ( nextModel, Cmd.batch [ Cmd.map AccountMsg subCmd, Api.getBootstrap GotBootstrap ] )
+                    ( nextModel, Cmd.batch [ Cmd.map AccountMsg subCmd, Api.getBootstrap nextModel.activeOrgId GotBootstrap ] )
 
-        ClearOrgFocus ->
-            ( { model | activeOrgId = Nothing }, Cmd.none )
+        SelectOrg newOrgId ->
+            switchOrg newOrgId model
 
 
-loadForRoute : Bootstrap -> Route -> Model -> ( Model, Cmd Msg )
-loadForRoute bs route model =
+switchOrg : String -> Model -> ( Model, Cmd Msg )
+switchOrg newOrgId model =
+    if newOrgId == model.activeOrgId then
+        ( model, Cmd.none )
+
+    else
+        ( { model
+            | activeOrgId = newOrgId
+            , inputsPage = Page.Inputs.init
+            , outputsPage = Page.Outputs.init
+            , issuesPage = Page.Issues.init
+            , digestsPage = Page.Digests.init
+            , peoplePage = Page.People.init
+          }
+        , Api.getBootstrap newOrgId GotBootstrap
+        )
+
+
+loadForRoute : Bootstrap -> String -> Route -> Model -> ( Model, Cmd Msg )
+loadForRoute bs orgId route model =
     let
         isAdmin =
             bs.user |> Maybe.map .isAdmin |> Maybe.withDefault False
@@ -259,10 +294,10 @@ loadForRoute bs route model =
         Route.Dashboard ->
             let
                 ( issuesModel, issuesCmd ) =
-                    Page.Issues.load model.issuesPage
+                    Page.Issues.load orgId model.issuesPage
 
                 ( digestsModel, digestsCmd ) =
-                    Page.Digests.load model.digestsPage
+                    Page.Digests.load orgId model.digestsPage
             in
             ( { model | issuesPage = issuesModel, digestsPage = digestsModel }
             , Cmd.batch
@@ -274,42 +309,42 @@ loadForRoute bs route model =
         Route.Inputs ->
             let
                 ( subModel, subCmd ) =
-                    Page.Inputs.load model.inputsPage
+                    Page.Inputs.load orgId model.inputsPage
             in
             ( { model | inputsPage = subModel }, Cmd.map InputsMsg subCmd )
 
         Route.Outputs ->
             let
                 ( subModel, subCmd ) =
-                    Page.Outputs.load model.outputsPage
+                    Page.Outputs.load orgId model.outputsPage
             in
             ( { model | outputsPage = subModel }, Cmd.map OutputsMsg subCmd )
 
         Route.Issues ->
             let
                 ( subModel, subCmd ) =
-                    Page.Issues.load model.issuesPage
+                    Page.Issues.load orgId model.issuesPage
             in
             ( { model | issuesPage = subModel }, Cmd.map IssuesMsg subCmd )
 
         Route.Digests ->
             let
                 ( subModel, subCmd ) =
-                    Page.Digests.load model.digestsPage
+                    Page.Digests.load orgId model.digestsPage
             in
             ( { model | digestsPage = subModel }, Cmd.map DigestsMsg subCmd )
 
         Route.Subscribers ->
             let
                 ( subModel, subCmd ) =
-                    Page.People.loadSubscribers model.peoplePage
+                    Page.People.loadSubscribers orgId model.peoplePage
             in
             ( { model | peoplePage = subModel }, Cmd.map PeopleMsg subCmd )
 
         Route.Team ->
             let
                 ( subModel, subCmd ) =
-                    Page.People.loadTeam isAdmin model.peoplePage
+                    Page.People.loadTeam isAdmin orgId model.peoplePage
             in
             ( { model | peoplePage = subModel }, Cmd.map PeopleMsg subCmd )
 
@@ -485,33 +520,39 @@ viewShell bs model =
                 [ button [ type_ "button", class "btn btn-sm", onClick ToggleDrawer ] [ text "Menu" ]
                 , a [ Route.href Route.Dashboard, class "brand-name" ] [ text bs.appName ]
                 ]
+            , viewOrgBar bs model
             , main_ []
-                [ case model.activeOrgId of
-                    Just focusId ->
-                        let
-                            orgName =
-                                bs.orgs
-                                    |> List.filter (\o -> o.id == focusId)
-                                    |> List.head
-                                    |> Maybe.map .name
-                                    |> Maybe.withDefault focusId
-                        in
-                        div
-                            [ class "alert alert-info"
-                            , Html.Attributes.style "margin" "12px 24px 0"
-                            , Html.Attributes.style "display" "flex"
-                            , Html.Attributes.style "justify-content" "space-between"
-                            , Html.Attributes.style "align-items" "center"
-                            ]
-                            [ span [] [ text ("Focused org: " ++ orgName) ]
-                            , button [ type_ "button", class "btn btn-sm", onClick ClearOrgFocus ] [ text "Show all orgs" ]
-                            ]
-
-                    Nothing ->
-                        text ""
-                , viewActivePage bs model
-                ]
+                [ viewActivePage bs model ]
             ]
+        ]
+
+
+viewOrgBar : Bootstrap -> Model -> Html Msg
+viewOrgBar bs model =
+    let
+        activeOrg =
+            bs.orgs
+                |> List.filter (\o -> o.id == model.activeOrgId)
+                |> List.head
+    in
+    div [ class "org-bar" ]
+        [ div [ class "org-bar-left" ]
+            [ span [ class "org-bar-label" ] [ text "Org" ]
+            , if List.length bs.orgs > 1 then
+                select [ class "select org-bar-select", onInput SelectOrg ]
+                    (List.map
+                        (\o ->
+                            option [ value o.id, selected (o.id == model.activeOrgId) ] [ text o.name ]
+                        )
+                        bs.orgs
+                    )
+
+              else
+                span [ class "org-bar-name" ]
+                    [ text (activeOrg |> Maybe.map .name |> Maybe.withDefault "No org") ]
+            ]
+        , div [ class "row-actions" ]
+            [ a [ Route.href Route.Account, class "btn btn-sm" ] [ text "Account & Billing" ] ]
         ]
 
 
