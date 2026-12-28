@@ -83,6 +83,7 @@ type alias OrgBilling =
 
 type alias Bootstrap =
     { appName : String
+    , supportEmail : String
     , authenticated : Bool
     , devMode : Bool
     , whatsappEnabled : Bool
@@ -397,6 +398,7 @@ bootstrapDecoder : Decoder Bootstrap
 bootstrapDecoder =
     D.succeed Bootstrap
         |> andMap (optFieldEither "appName" "app_name" D.string "GossipGirl")
+        |> andMap (optFieldEither "supportEmail" "support_email" D.string "")
         |> andMap (optFieldEither "authenticated" "authenticated" D.bool False)
         |> andMap (optFieldEither "devMode" "dev_mode" D.bool False)
         |> andMap (optFieldEither "whatsappEnabled" "whatsapp_enabled" D.bool False)

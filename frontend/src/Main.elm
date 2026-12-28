@@ -476,6 +476,15 @@ viewSignIn bs model =
                   else
                     text ""
                 ]
+            , if not (String.isEmpty bs.supportEmail) then
+                p [ class "muted small", Html.Attributes.style "text-align" "center" ]
+                    [ text "Email support available at "
+                    , a [ href ("mailto:" ++ bs.supportEmail) ] [ text bs.supportEmail ]
+                    , text "."
+                    ]
+
+              else
+                text ""
             ]
         ]
 
@@ -555,6 +564,14 @@ viewShell bs model =
                     [ button [ type_ "button", class "btn btn-sm", disabled model.authBusy, onClick Logout ]
                         [ text "Sign out" ]
                     ]
+                , if not (String.isEmpty bs.supportEmail) then
+                    p [ class "muted small", Html.Attributes.style "padding" "0 6px" ]
+                        [ text "Email support: "
+                        , a [ href ("mailto:" ++ bs.supportEmail) ] [ text bs.supportEmail ]
+                        ]
+
+                  else
+                    text ""
                 ]
             ]
         , div [ class "workspace" ]
