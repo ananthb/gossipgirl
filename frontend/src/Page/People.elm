@@ -20,7 +20,8 @@ type Tab
 
 
 type alias Model =
-    { activeTab : Tab
+    { orgId : String
+    , activeTab : Tab
     , subscribers : WebData (List Subscriber)
     , listFilter : String
     , users : WebData (List TeamUser)
@@ -67,7 +68,8 @@ type Msg
 
 init : Model
 init =
-    { activeTab = SubscribersTab
+    { orgId = ""
+    , activeTab = SubscribersTab
     , subscribers = RemoteData.NotAsked
     , listFilter = ""
     , users = RemoteData.NotAsked
@@ -85,44 +87,65 @@ init =
     }
 
 
-loadSubscribers : Model -> ( Model, Cmd Msg )
-loadSubscribers model =
+loadSubscribers : String -> Model -> ( Model, Cmd Msg )
+loadSubscribers orgId model =
+    let
+        nextFilter =
+            if model.orgId /= orgId then
+                ""
+
+            else
+                model.listFilter
+    in
     ( { model
-        | activeTab = SubscribersTab
+        | orgId = orgId
+        , activeTab = SubscribersTab
+        , listFilter = nextFilter
         , subscribers = RemoteData.Loading
         , outputs = RemoteData.Loading
       }
     , Cmd.batch
-        [ Api.getSubscribers model.listFilter (GotSubscribers model.listFilter)
-        , Api.getOutputs GotOutputs
+        [ Api.getSubscribers orgId nextFilter (GotSubscribers nextFilter)
+        , Api.getOutputs orgId GotOutputs
         ]
     )
 
 
-loadTeam : Bool -> Model -> ( Model, Cmd Msg )
-loadTeam isAdmin model =
+loadTeam : Bool -> String -> Model -> ( Model, Cmd Msg )
+loadTeam isAdmin orgId model =
     if isAdmin then
         ( { model
-            | activeTab = TeamTab
+            | orgId = orgId
+            , activeTab = TeamTab
             , users = RemoteData.Loading
             , inputs = RemoteData.Loading
             , outputs = RemoteData.Loading
           }
         , Cmd.batch
             [ Api.getUsers GotUsers
-            , Api.getInputs GotInputs
-            , Api.getOutputs GotOutputs
+            , Api.getInputs orgId GotInputs
+            , Api.getOutputs orgId GotOutputs
             ]
         )
 
     else
-        ( { model | activeTab = TeamTab }, Cmd.none )
+        ( { model | orgId = orgId, activeTab = TeamTab }, Cmd.none )
 
 
-load : Bool -> Model -> ( Model, Cmd Msg )
-load isAdmin model =
+load : Bool -> String -> Model -> ( Model, Cmd Msg )
+load isAdmin orgId model =
+    let
+        nextFilter =
+            if model.orgId /= orgId then
+                ""
+
+            else
+                model.listFilter
+    in
     ( { model
-        | subscribers = RemoteData.Loading
+        | orgId = orgId
+        , listFilter = nextFilter
+        , subscribers = RemoteData.Loading
         , outputs = RemoteData.Loading
         , inputs =
             if isAdmin then
@@ -138,11 +161,11 @@ load isAdmin model =
                 model.users
       }
     , Cmd.batch
-        ([ Api.getSubscribers model.listFilter (GotSubscribers model.listFilter)
-         , Api.getOutputs GotOutputs
+        ([ Api.getSubscribers orgId nextFilter (GotSubscribers nextFilter)
+         , Api.getOutputs orgId GotOutputs
          ]
             ++ (if isAdmin then
-                    [ Api.getInputs GotInputs
+                    [ Api.getInputs orgId GotInputs
                     , Api.getUsers GotUsers
                     ]
 
@@ -161,7 +184,7 @@ update msg model =
 
         FilterList outputId ->
             ( { model | listFilter = outputId, subscribers = RemoteData.Loading }
-            , Api.getSubscribers outputId (GotSubscribers outputId)
+            , Api.getSubscribers model.orgId outputId (GotSubscribers outputId)
             )
 
         GotSubscribers outputId res ->
@@ -214,7 +237,8 @@ update msg model =
         SubmitAddSubscriber ->
             ( { model | savingSub = True, feedback = Nothing }
             , Api.createSubscriber
-                { email = String.trim model.subEmail
+                { orgId = model.orgId
+                , email = String.trim model.subEmail
                 , whatsapp = String.trim model.subWhatsapp
                 , name = String.trim model.subName
                 , outputIds = model.subOutputIds
@@ -241,7 +265,7 @@ update msg model =
                 , subOutputIds = []
                 , feedback = Just ( "alert-ok", "Saved " ++ labelText ++ "." )
               }
-            , Api.getSubscribers model.listFilter (GotSubscribers model.listFilter)
+            , Api.getSubscribers model.orgId model.listFilter (GotSubscribers model.listFilter)
             )
 
         CreatedSubscriber (Err err) ->
@@ -254,7 +278,7 @@ update msg model =
 
         Unsubscribed (Ok ()) ->
             ( { model | feedback = Just ( "alert-ok", "Subscriber removed from the subscriber list." ) }
-            , Api.getSubscribers model.listFilter (GotSubscribers model.listFilter)
+            , Api.getSubscribers model.orgId model.listFilter (GotSubscribers model.listFilter)
             )
 
         Unsubscribed (Err err) ->
@@ -669,34 +693,55 @@ viewSubscribers isAdmin whatsappEnabled outputs model =
                                                         s.status
                                                     ]
                                                 , td []
-                                                    [ div [ class "row-actions" ]
+                                                    [ div [ class "list-chips" ]
                                                         (List.map
                                                             (\sub ->
-                                                                Ui.badge "" (outputName sub.outputId ++ " · " ++ sub.status)
+                                                                let
+                                                                    isUnsub =
+                                                                        sub.status == "unsubscribed"
+
+                                                                    chipLabel =
+                                                                        if sub.status == "confirmed" then
+                                                                            outputName sub.outputId
+
+                                                                        else
+                                                                            outputName sub.outputId ++ " · " ++ sub.status
+                                                                in
+                                                                span
+                                                                    [ class
+                                                                        (if isUnsub then
+                                                                            "list-chip list-chip-muted"
+
+                                                                         else
+                                                                            "list-chip"
+                                                                        )
+                                                                    ]
+                                                                    [ span [] [ text chipLabel ]
+                                                                    , if isUnsub then
+                                                                        text ""
+
+                                                                      else
+                                                                        button
+                                                                            [ type_ "button"
+                                                                            , class "list-chip-remove"
+                                                                            , Html.Attributes.title ("Unsubscribe from " ++ outputName sub.outputId)
+                                                                            , onClick (Unsubscribe s.id sub.outputId)
+                                                                            ]
+                                                                            [ text "×" ]
+                                                                    ]
                                                             )
                                                             s.subscriptions
                                                         )
                                                     ]
                                                 , td []
-                                                    (List.filterMap
-                                                        (\sub ->
-                                                            if sub.status == "unsubscribed" then
-                                                                Nothing
+                                                    [ div [ class "row-actions" ]
+                                                        (if isAdmin then
+                                                            [ button [ type_ "button", class "btn btn-sm btn-danger", onClick (DeleteSubscriber s.id) ] [ text "Delete" ] ]
 
-                                                            else
-                                                                Just
-                                                                    (button [ type_ "button", class "btn btn-sm", onClick (Unsubscribe s.id sub.outputId) ]
-                                                                        [ text ("Unsubscribe from " ++ outputName sub.outputId) ]
-                                                                    )
+                                                         else
+                                                            []
                                                         )
-                                                        s.subscriptions
-                                                        ++ (if isAdmin then
-                                                                [ button [ type_ "button", class "btn btn-sm btn-danger", onClick (DeleteSubscriber s.id) ] [ text "Delete subscriber" ] ]
-
-                                                            else
-                                                                []
-                                                           )
-                                                    )
+                                                    ]
                                                 ]
                                         )
                                         subs

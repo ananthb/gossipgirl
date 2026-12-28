@@ -37,13 +37,13 @@ type Msg
     | SetOrderCredits String
     | SubmitOrder String String
     | CreatedOrder (Result Http.Error String)
-    | FocusOrg (Maybe String)
+    | FocusOrg String
     | DismissFeedback
 
 
 type OutMsg
     = NoOut
-    | SetOrgFocus (Maybe String)
+    | SelectOrg String
     | RefreshBootstrap
 
 
@@ -133,19 +133,19 @@ update msg model =
             , NoOut
             )
 
-        FocusOrg maybeOrgId ->
-            ( model, Cmd.none, SetOrgFocus maybeOrgId )
+        FocusOrg orgId ->
+            ( model, Cmd.none, SelectOrg orgId )
 
         DismissFeedback ->
             ( { model | feedback = Nothing }, Cmd.none, NoOut )
 
 
-view : Bootstrap -> Maybe String -> Model -> Html Msg
+view : Bootstrap -> String -> Model -> Html Msg
 view bs activeOrgId model =
     div [ class "page-wrap" ]
         [ Ui.pageHeader
             "Account & Billing"
-            "Manage your orgs, lightweight view focus, and prepaid email credits (1,000 credits = $1 USD / ₹100 INR)."
+            "Manage your orgs and prepaid email credits (1,000 credits = $1 USD / ₹100 INR)."
             [ button [ type_ "button", class "btn btn-primary", onClick ToggleCreateOrg ]
                 [ text
                     (if model.showCreateOrg then
@@ -211,19 +211,14 @@ viewCreateOrgForm model =
         ]
 
 
-viewOrgsCard : List Org -> Maybe String -> Model -> Html Msg
+viewOrgsCard : List Org -> String -> Model -> Html Msg
 viewOrgsCard orgs activeOrgId model =
     div [ class "card" ]
         [ div [ class "card-header" ]
             [ div []
                 [ h2 [] [ text "Your Orgs" ]
-                , p [ class "muted small" ] [ text "You see resources from all orgs you have grants on, or focus on one org below." ]
+                , p [ class "muted small" ] [ text "Use the org switcher at the top to switch orgs, or manage prepaid credits below." ]
                 ]
-            , if activeOrgId /= Nothing then
-                button [ type_ "button", class "btn btn-sm", onClick (FocusOrg Nothing) ] [ text "Show All Orgs" ]
-
-              else
-                text ""
             ]
         , if List.isEmpty orgs then
             Ui.emptyState "You do not belong to any org yet. Create one above."
@@ -245,11 +240,11 @@ viewOrgsCard orgs activeOrgId model =
         ]
 
 
-viewOrgRow : Maybe String -> Model -> Org -> Html Msg
+viewOrgRow : String -> Model -> Org -> Html Msg
 viewOrgRow activeOrgId model org =
     let
-        isFocused =
-            activeOrgId == Just org.id
+        isActive =
+            activeOrgId == org.id
 
         isBillingOpen =
             model.billingOrgId == Just org.id
@@ -287,33 +282,16 @@ viewOrgRow activeOrgId model org =
             ]
         , td []
             [ div [ class "row-actions" ]
-                [ button
-                    [ type_ "button"
-                    , class
-                        (if isFocused then
-                            "btn btn-sm btn-primary"
+                [ if isActive then
+                    Ui.badge "badge-ok" "Active"
 
-                         else
-                            "btn btn-sm"
-                        )
-                    , onClick
-                        (FocusOrg
-                            (if isFocused then
-                                Nothing
-
-                             else
-                                Just org.id
-                            )
-                        )
-                    ]
-                    [ text
-                        (if isFocused then
-                            "Focused"
-
-                         else
-                            "Focus"
-                        )
-                    ]
+                  else
+                    button
+                        [ type_ "button"
+                        , class "btn btn-sm"
+                        , onClick (FocusOrg org.id)
+                        ]
+                        [ text "Switch" ]
                 , if org.canBilling then
                     button [ type_ "button", class "btn btn-sm", onClick (SelectBillingOrg org.id) ]
                         [ text

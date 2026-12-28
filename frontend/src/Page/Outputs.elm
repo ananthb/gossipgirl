@@ -15,7 +15,8 @@ import Ui
 
 
 type alias Model =
-    { outputs : WebData (List OutputChannel)
+    { orgId : String
+    , outputs : WebData (List OutputChannel)
     , accounts : WebData (List SenderAccount)
     , showForm : Bool
     , name : String
@@ -94,7 +95,8 @@ type Msg
 
 init : Model
 init =
-    { outputs = RemoteData.NotAsked
+    { orgId = ""
+    , outputs = RemoteData.NotAsked
     , accounts = RemoteData.NotAsked
     , showForm = False
     , name = ""
@@ -128,12 +130,12 @@ init =
     }
 
 
-load : Model -> ( Model, Cmd Msg )
-load model =
-    ( { model | outputs = RemoteData.Loading, accounts = RemoteData.Loading }
+load : String -> Model -> ( Model, Cmd Msg )
+load orgId model =
+    ( { model | orgId = orgId, outputs = RemoteData.Loading, accounts = RemoteData.Loading }
     , Cmd.batch
-        [ Api.getOutputs GotOutputs
-        , Api.getAccounts GotAccounts
+        [ Api.getOutputs orgId GotOutputs
+        , Api.getAccounts orgId GotAccounts
         ]
     )
 
@@ -165,7 +167,8 @@ update msg model =
         SubmitCreate ->
             ( { model | saving = True, feedback = Nothing }
             , Api.createOutput
-                { name = String.trim model.name
+                { orgId = model.orgId
+                , name = String.trim model.name
                 , description = String.trim model.description
                 , fromEmail = String.trim model.fromEmail
                 , optin = model.optin
@@ -182,7 +185,7 @@ update msg model =
                 , description = ""
                 , feedback = Just ( "alert-ok", "Subscriber list \"" ++ created.name ++ "\" created." )
               }
-            , Api.getAccounts GotAccounts
+            , Api.getAccounts model.orgId GotAccounts
             )
 
         CreatedOutput (Err err) ->
@@ -399,7 +402,8 @@ update msg model =
         SubmitCreateAccount ->
             ( { model | savingAccount = True, feedback = Nothing }
             , Api.createAccount
-                { name = String.trim model.acctName
+                { orgId = model.orgId
+                , name = String.trim model.acctName
                 , channel = model.acctChannel
                 , provider = model.acctProvider
                 , accountId = String.trim model.acctAccountId
@@ -449,7 +453,7 @@ update msg model =
                 | accounts = RemoteData.map (List.filter (\a -> a.id /= id)) model.accounts
                 , feedback = Just ( "alert-ok", "Sender account deleted." )
               }
-            , Api.getOutputs GotOutputs
+            , Api.getOutputs model.orgId GotOutputs
             )
 
         DeletedAccount _ (Err err) ->

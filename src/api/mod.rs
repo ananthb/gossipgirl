@@ -306,30 +306,31 @@ async fn handle_bootstrap(req: &Request, env: &Env) -> Result<Response> {
         );
     };
 
+    let org_filter = crate::db::query_param(req, "orgId").unwrap_or_default();
     let counts = db.prepare(
         "SELECT
-          (SELECT COUNT(*) FROM inputs i WHERE EXISTS (SELECT 1 FROM org_permissions op WHERE op.user_id = ?1 AND op.org_id = i.org_id AND op.can_admin = 1)
-              OR EXISTS (SELECT 1 FROM input_permissions p WHERE p.user_id = ?1 AND p.input_id = i.id AND p.can_read = 1)) AS inputs,
-          (SELECT COUNT(*) FROM outputs o WHERE EXISTS (SELECT 1 FROM org_permissions op WHERE op.user_id = ?1 AND op.org_id = o.org_id AND op.can_admin = 1)
+          (SELECT COUNT(*) FROM inputs i WHERE (?2 = '' OR i.org_id = ?2) AND (EXISTS (SELECT 1 FROM org_permissions op WHERE op.user_id = ?1 AND op.org_id = i.org_id AND op.can_admin = 1)
+              OR EXISTS (SELECT 1 FROM input_permissions p WHERE p.user_id = ?1 AND p.input_id = i.id AND p.can_read = 1))) AS inputs,
+          (SELECT COUNT(*) FROM outputs o WHERE (?2 = '' OR o.org_id = ?2) AND (EXISTS (SELECT 1 FROM org_permissions op WHERE op.user_id = ?1 AND op.org_id = o.org_id AND op.can_admin = 1)
               OR EXISTS (SELECT 1 FROM output_permissions p WHERE p.user_id = ?1 AND p.output_id = o.id
-              AND (p.can_draft OR p.can_publish OR p.can_manage_subscribers))) AS outputs,
-          (SELECT COUNT(*) FROM subscribers s WHERE EXISTS (SELECT 1 FROM org_permissions op WHERE op.user_id = ?1 AND op.org_id = s.org_id AND op.can_admin = 1)
+              AND (p.can_draft OR p.can_publish OR p.can_manage_subscribers)))) AS outputs,
+          (SELECT COUNT(*) FROM subscribers s WHERE (?2 = '' OR s.org_id = ?2) AND (EXISTS (SELECT 1 FROM org_permissions op WHERE op.user_id = ?1 AND op.org_id = s.org_id AND op.can_admin = 1)
               OR EXISTS (SELECT 1 FROM endpoint_subscriptions sub
               JOIN output_permissions p ON p.output_id = sub.output_id
-              WHERE sub.subscriber_id = s.id AND p.user_id = ?1 AND p.can_manage_subscribers)) AS subscribers,
-          (SELECT COUNT(*) FROM issues i WHERE EXISTS (SELECT 1 FROM org_permissions op WHERE op.user_id = ?1 AND op.org_id = i.org_id AND op.can_admin = 1)
+              WHERE sub.subscriber_id = s.id AND p.user_id = ?1 AND p.can_manage_subscribers))) AS subscribers,
+          (SELECT COUNT(*) FROM issues i WHERE (?2 = '' OR i.org_id = ?2) AND (EXISTS (SELECT 1 FROM org_permissions op WHERE op.user_id = ?1 AND op.org_id = i.org_id AND op.can_admin = 1)
               OR (EXISTS (SELECT 1 FROM issue_outputs io WHERE io.issue_id = i.id) AND NOT EXISTS (SELECT 1 FROM issue_outputs io
               WHERE io.issue_id = i.id AND NOT EXISTS (SELECT 1 FROM output_permissions p
-              WHERE p.user_id = ?1 AND p.output_id = io.output_id AND (p.can_draft OR p.can_publish))))) AS issues,
-          (SELECT COUNT(*) FROM digests d WHERE EXISTS (SELECT 1 FROM org_permissions op WHERE op.user_id = ?1 AND op.org_id = d.org_id AND op.can_admin = 1)
+              WHERE p.user_id = ?1 AND p.output_id = io.output_id AND (p.can_draft OR p.can_publish)))))) AS issues,
+          (SELECT COUNT(*) FROM digests d WHERE (?2 = '' OR d.org_id = ?2) AND (EXISTS (SELECT 1 FROM org_permissions op WHERE op.user_id = ?1 AND op.org_id = d.org_id AND op.can_admin = 1)
               OR (EXISTS (SELECT 1 FROM digest_outputs dest WHERE dest.digest_id = d.id)
          AND NOT EXISTS (SELECT 1 FROM json_each(d.input_ids_json) feed WHERE NOT EXISTS (
              SELECT 1 FROM input_permissions p WHERE p.user_id = ?1 AND p.input_id = feed.value AND p.can_read))
          AND NOT EXISTS (SELECT 1 FROM digest_outputs dest
               WHERE dest.digest_id = d.id AND NOT EXISTS (SELECT 1 FROM output_permissions p
-              WHERE p.user_id = ?1 AND p.output_id = dest.output_id AND (p.can_draft OR p.can_publish))))) AS digests",
+              WHERE p.user_id = ?1 AND p.output_id = dest.output_id AND (p.can_draft OR p.can_publish)))))) AS digests",
     )
-    .bind(&[p.user.id.clone().into()])?
+    .bind(&[p.user.id.clone().into(), org_filter.into()])?
     .first::<serde_json::Value>(None).await?
     .ok_or_else(|| Error::from("Missing dashboard counts"))?;
 

@@ -79,17 +79,17 @@ init =
     }
 
 
-load : Model -> ( Model, Cmd Msg )
-load model =
+load : String -> Model -> ( Model, Cmd Msg )
+load orgId model =
     ( { model
         | digests = RemoteData.Loading
         , inputs = RemoteData.Loading
         , outputs = RemoteData.Loading
       }
     , Cmd.batch
-        [ Api.getDigests GotDigests
-        , Api.getInputs GotInputs
-        , Api.getOutputs GotOutputs
+        [ Api.getDigests orgId GotDigests
+        , Api.getInputs orgId GotInputs
+        , Api.getOutputs orgId GotOutputs
         ]
     )
 
