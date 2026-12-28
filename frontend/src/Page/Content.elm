@@ -42,7 +42,7 @@ view _ inputsData issuesData digestsData =
         [ viewSubNav Route.Content
         , Ui.pageHeader
             "Content"
-            "All of your feeds, campaigns, and scheduled digests in one place."
+            "Organise your content and create campaigns from them."
             [ a [ Route.href Route.Issues, class "btn btn-primary" ] [ text "New Campaign" ]
             , a [ Route.href Route.Digests, class "btn" ] [ text "New Digest" ]
             , a [ Route.href Route.Inputs, class "btn" ] [ text "Add Feed" ]

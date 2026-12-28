@@ -132,10 +132,29 @@
   z-index: 15;
 }
 
+.org-bar-mobile-left {
+  display: none;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.mobile-brand {
+  font-size: 21px;
+  white-space: nowrap;
+  transition: opacity var(--dur) var(--ease);
+}
+
+.mobile-brand.is-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .org-switcher {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
 }
 
 .org-bar-label {
