@@ -34,11 +34,11 @@ fn add_security_headers(resp: &mut Response) -> Result<()> {
     headers.set(
         "Content-Security-Policy",
         "default-src 'self'; \
-         script-src 'self'; \
+         script-src 'self' https://static.cloudflareinsights.com; \
          style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
          font-src 'self' https://fonts.gstatic.com; \
          img-src 'self' data: https:; \
-         connect-src 'self'; \
+         connect-src 'self' https://cloudflareinsights.com; \
          base-uri 'self'; \
          form-action 'self'; \
          object-src 'none'",
