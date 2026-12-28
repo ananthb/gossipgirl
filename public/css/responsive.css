@@ -15,8 +15,39 @@
     grid-template-columns: 1fr;
   }
 
-  .mobile-bar {
+  .org-bar {
+    justify-content: space-between;
+    height: var(--header-h);
+    padding: 0 12px;
+    gap: 8px;
+    z-index: 20;
+  }
+
+  .org-bar-mobile-left {
     display: flex;
+  }
+
+  .org-bar-label {
+    display: none;
+  }
+
+  .org-bar .org-bar-select {
+    min-width: 0;
+    max-width: 148px;
+    height: 32px;
+    padding: 0 28px 0 9px;
+    font-size: 12.5px;
+    line-height: 30px;
+    background-position: right 8px center;
+    text-overflow: ellipsis;
+  }
+
+  .org-bar-name {
+    font-size: 12.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 140px;
   }
 
   .sidebar {

@@ -16,7 +16,7 @@ view bootstrap issuesData digestsData =
     div [ class "page-wrap" ]
         [ Ui.pageHeader
             "Dashboard"
-            "A campaign is one newsletter email. A digest checks your feeds on a schedule and creates a campaign when it finds matching content."
+            "Digests check your feeds on a schedule and draft campaigns when they find suitable content."
             [ a [ Route.href Route.Issues, class "btn btn-primary" ] [ text "New Campaign" ]
             , a [ Route.href Route.Digests, class "btn" ] [ text "New Digest" ]
             ]

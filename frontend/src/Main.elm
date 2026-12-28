@@ -558,10 +558,7 @@ viewShell bs model =
                 ]
             ]
         , div [ class "workspace" ]
-            [ header [ class "mobile-bar" ]
-                [ button [ type_ "button", class "btn btn-sm", onClick ToggleDrawer ] [ text "Menu" ]
-                ]
-            , viewOrgBar bs model
+            [ viewOrgBar bs model
             , main_ []
                 [ Keyed.node "div"
                     [ class
@@ -589,8 +586,22 @@ viewOrgBar bs model =
                 |> List.filter (\o -> o.id == model.activeOrgId)
                 |> List.head
     in
-    div [ class "org-bar" ]
-        [ div [ class "org-switcher" ]
+    header [ class "org-bar" ]
+        [ div [ class "org-bar-mobile-left" ]
+            [ button [ type_ "button", class "btn btn-sm", onClick ToggleDrawer ] [ text "Menu" ]
+            , a
+                [ Route.href Route.Dashboard
+                , class
+                    (if model.drawerOpen then
+                        "brand-name mobile-brand is-hidden"
+
+                     else
+                        "brand-name mobile-brand"
+                    )
+                ]
+                [ text bs.appName ]
+            ]
+        , div [ class "org-switcher" ]
             [ span [ class "org-bar-label" ] [ text "Org" ]
             , if List.length bs.orgs > 1 then
                 select [ class "select org-bar-select", onInput SelectOrg ]
