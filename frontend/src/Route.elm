@@ -1,4 +1,4 @@
-module Route exposing (Route(..), fromUrl, href, title, toPath)
+module Route exposing (Route(..), fromUrl, href, isContentRoute, title, toPath)
 
 {-| Client-side route definitions and URL parser.
 -}
@@ -11,11 +11,11 @@ import Url.Parser as Parser exposing (Parser, oneOf, s, top)
 
 type Route
     = Dashboard
+    | Content
     | Inputs
-    | Outputs
-    | Subscribers
     | Issues
     | Digests
+    | Subscribers
     | Team
     | Account
     | NotFound
@@ -25,12 +25,13 @@ parser : Parser (Route -> a) a
 parser =
     oneOf
         [ Parser.map Dashboard top
+        , Parser.map Content (s "content")
         , Parser.map Inputs (s "inputs")
-        , Parser.map Outputs (s "outputs")
-        , Parser.map Subscribers (s "subscribers")
-        , Parser.map Subscribers (s "people")
         , Parser.map Issues (s "issues")
         , Parser.map Digests (s "digests")
+        , Parser.map Subscribers (s "subscribers")
+        , Parser.map Subscribers (s "outputs")
+        , Parser.map Subscribers (s "people")
         , Parser.map Team (s "team")
         , Parser.map Account (s "account")
         ]
@@ -41,26 +42,45 @@ fromUrl url =
     Parser.parse parser url |> Maybe.withDefault NotFound
 
 
+isContentRoute : Route -> Bool
+isContentRoute route =
+    case route of
+        Content ->
+            True
+
+        Inputs ->
+            True
+
+        Issues ->
+            True
+
+        Digests ->
+            True
+
+        _ ->
+            False
+
+
 toPath : Route -> String
 toPath route =
     case route of
         Dashboard ->
             "/"
 
+        Content ->
+            "/content"
+
         Inputs ->
             "/inputs"
-
-        Outputs ->
-            "/outputs"
-
-        Subscribers ->
-            "/subscribers"
 
         Issues ->
             "/issues"
 
         Digests ->
             "/digests"
+
+        Subscribers ->
+            "/subscribers"
 
         Team ->
             "/team"
@@ -83,20 +103,20 @@ title route =
         Dashboard ->
             "Dashboard"
 
+        Content ->
+            "Content"
+
         Inputs ->
             "Feeds"
-
-        Outputs ->
-            "Subscriber Lists"
-
-        Subscribers ->
-            "Subscribers"
 
         Issues ->
             "Campaigns"
 
         Digests ->
             "Digests"
+
+        Subscribers ->
+            "Subscribers"
 
         Team ->
             "Team"

@@ -8,7 +8,9 @@ import Html exposing (Html, button, div, form, h2, input, label, p, span, table,
 import Html.Attributes exposing (checked, class, disabled, placeholder, required, title, type_, value)
 import Html.Events exposing (onCheck, onClick, onInput, onSubmit)
 import Http
+import Page.Content
 import RemoteData exposing (WebData)
+import Route
 import Types exposing (Bootstrap, Issue, OutputChannel)
 import Ui
 
@@ -256,7 +258,8 @@ update msg model =
 view : Bootstrap -> Model -> Html Msg
 view bootstrap model =
     div [ class "page-wrap" ]
-        [ Ui.pageHeader
+        [ Page.Content.viewSubNav Route.Issues
+        , Ui.pageHeader
             "Campaigns"
             (if bootstrap.whatsappEnabled then
                 "A campaign is one broadcast update. Send it to one or more subscriber lists across Email, WhatsApp, or WhatsApp Channels. A digest can create it automatically."

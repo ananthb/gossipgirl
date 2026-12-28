@@ -9,8 +9,10 @@ import Browser.Navigation as Nav
 import Html exposing (Html, a, aside, button, div, h1, header, main_, nav, option, p, select, span, text)
 import Html.Attributes exposing (class, disabled, href, selected, type_, value)
 import Html.Events exposing (onClick, onInput)
+import Html.Keyed as Keyed
 import Http
 import Page.Account
+import Page.Content
 import Page.Dashboard
 import Page.Digests
 import Page.Inputs
@@ -24,8 +26,13 @@ import Ui
 import Url exposing (Url)
 
 
+type alias Flags =
+    { origin : String }
+
+
 type alias Model =
     { key : Nav.Key
+    , origin : String
     , route : Route
     , drawerOpen : Bool
     , bootstrap : WebData Bootstrap
@@ -38,6 +45,7 @@ type alias Model =
     , peoplePage : Page.People.Model
     , accountPage : Page.Account.Model
     , activeOrgId : String
+    , orgTransitioning : Bool
     }
 
 
@@ -60,7 +68,7 @@ type Msg
     | SelectOrg String
 
 
-main : Program () Model Msg
+main : Program Flags Model Msg
 main =
     Browser.application
         { init = init
@@ -72,9 +80,10 @@ main =
         }
 
 
-init : () -> Url -> Nav.Key -> ( Model, Cmd Msg )
-init _ url key =
+init : Flags -> Url -> Nav.Key -> ( Model, Cmd Msg )
+init flags url key =
     ( { key = key
+      , origin = flags.origin
       , route = Route.fromUrl url
       , drawerOpen = False
       , bootstrap = RemoteData.Loading
@@ -87,6 +96,7 @@ init _ url key =
       , peoplePage = Page.People.init
       , accountPage = Page.Account.init
       , activeOrgId = ""
+      , orgTransitioning = False
       }
     , Api.getBootstrap "" GotBootstrap
     )
@@ -145,6 +155,7 @@ update msg model =
                                 , authBusy = False
                                 , authError = Nothing
                                 , activeOrgId = resolvedOrgId
+                                , orgTransitioning = False
                             }
                     in
                     if bs.authenticated then
@@ -161,6 +172,7 @@ update msg model =
                     ( { model
                         | bootstrap = RemoteData.Failure err
                         , authBusy = False
+                        , orgTransitioning = False
                       }
                     , Cmd.none
                     )
@@ -196,6 +208,7 @@ update msg model =
                 | authBusy = False
                 , bootstrap = RemoteData.Loading
                 , activeOrgId = ""
+                , orgTransitioning = False
                 , inputsPage = Page.Inputs.init
                 , outputsPage = Page.Outputs.init
                 , issuesPage = Page.Issues.init
@@ -274,6 +287,7 @@ switchOrg newOrgId model =
     else
         ( { model
             | activeOrgId = newOrgId
+            , orgTransitioning = True
             , inputsPage = Page.Inputs.init
             , outputsPage = Page.Outputs.init
             , issuesPage = Page.Issues.init
@@ -306,19 +320,35 @@ loadForRoute bs orgId route model =
                 ]
             )
 
+        Route.Content ->
+            let
+                ( inputsModel, inputsCmd ) =
+                    Page.Inputs.load orgId model.inputsPage
+
+                ( issuesModel, issuesCmd ) =
+                    Page.Issues.load orgId model.issuesPage
+
+                ( digestsModel, digestsCmd ) =
+                    Page.Digests.load orgId model.digestsPage
+            in
+            ( { model
+                | inputsPage = inputsModel
+                , issuesPage = issuesModel
+                , digestsPage = digestsModel
+              }
+            , Cmd.batch
+                [ Cmd.map InputsMsg inputsCmd
+                , Cmd.map IssuesMsg issuesCmd
+                , Cmd.map DigestsMsg digestsCmd
+                ]
+            )
+
         Route.Inputs ->
             let
                 ( subModel, subCmd ) =
                     Page.Inputs.load orgId model.inputsPage
             in
             ( { model | inputsPage = subModel }, Cmd.map InputsMsg subCmd )
-
-        Route.Outputs ->
-            let
-                ( subModel, subCmd ) =
-                    Page.Outputs.load orgId model.outputsPage
-            in
-            ( { model | outputsPage = subModel }, Cmd.map OutputsMsg subCmd )
 
         Route.Issues ->
             let
@@ -337,9 +367,9 @@ loadForRoute bs orgId route model =
         Route.Subscribers ->
             let
                 ( subModel, subCmd ) =
-                    Page.People.loadSubscribers orgId model.peoplePage
+                    Page.Outputs.load orgId model.outputsPage
             in
-            ( { model | peoplePage = subModel }, Cmd.map PeopleMsg subCmd )
+            ( { model | outputsPage = subModel }, Cmd.map OutputsMsg subCmd )
 
         Route.Team ->
             let
@@ -471,20 +501,17 @@ viewShell bs model =
                 [ a [ Route.href Route.Dashboard, class "brand-name" ] [ text bs.appName ]
                 ]
             , nav [ class "nav-list" ]
-                ([ navLink model.route Route.Dashboard
-                 , navLink model.route Route.Inputs
-                 , navLink model.route Route.Outputs
-                 , navLink model.route Route.Subscribers
-                 , navLink model.route Route.Issues
-                 , navLink model.route Route.Digests
+                ([ navLink (model.route == Route.Dashboard) Route.Dashboard "Dashboard"
+                 , navLink (Route.isContentRoute model.route) Route.Content "Content"
+                 , navLink (model.route == Route.Subscribers) Route.Subscribers "Subscribers"
                  ]
                     ++ (if bs.user |> Maybe.map .isAdmin |> Maybe.withDefault False then
-                            [ navLink model.route Route.Team ]
+                            [ navLink (model.route == Route.Team) Route.Team "Team" ]
 
                         else
                             []
                        )
-                    ++ [ navLink model.route Route.Account ]
+                    ++ [ navLink (model.route == Route.Account) Route.Account "Account & Billing" ]
                 )
             , div [ class "sidebar-footer" ]
                 [ case bs.user of
@@ -522,7 +549,20 @@ viewShell bs model =
                 ]
             , viewOrgBar bs model
             , main_ []
-                [ viewActivePage bs model ]
+                [ Keyed.node "div"
+                    [ class
+                        (if model.orgTransitioning then
+                            "org-stage is-switching"
+
+                         else
+                            "org-stage"
+                        )
+                    ]
+                    [ ( model.activeOrgId
+                      , div [ class "org-stage-enter" ] [ viewActivePage bs model ]
+                      )
+                    ]
+                ]
             ]
         ]
 
@@ -536,7 +576,7 @@ viewOrgBar bs model =
                 |> List.head
     in
     div [ class "org-bar" ]
-        [ div [ class "org-bar-left" ]
+        [ div [ class "org-switcher" ]
             [ span [ class "org-bar-label" ] [ text "Org" ]
             , if List.length bs.orgs > 1 then
                 select [ class "select org-bar-select", onInput SelectOrg ]
@@ -551,24 +591,22 @@ viewOrgBar bs model =
                 span [ class "org-bar-name" ]
                     [ text (activeOrg |> Maybe.map .name |> Maybe.withDefault "No org") ]
             ]
-        , div [ class "row-actions" ]
-            [ a [ Route.href Route.Account, class "btn btn-sm" ] [ text "Account & Billing" ] ]
         ]
 
 
-navLink : Route -> Route -> Html Msg
-navLink current target =
+navLink : Bool -> Route -> String -> Html Msg
+navLink isActive target labelText =
     a
         [ Route.href target
         , class
-            (if current == target then
+            (if isActive then
                 "nav-link is-active"
 
              else
                 "nav-link"
             )
         ]
-        [ span [] [ text (Route.title target) ] ]
+        [ span [] [ text labelText ] ]
 
 
 viewActivePage : Bootstrap -> Model -> Html Msg
@@ -577,11 +615,11 @@ viewActivePage bs model =
         Route.Dashboard ->
             Page.Dashboard.view bs model.issuesPage.issues model.digestsPage.digests
 
+        Route.Content ->
+            Page.Content.view bs model.inputsPage.inputs model.issuesPage.issues model.digestsPage.digests
+
         Route.Inputs ->
             Html.map InputsMsg (Page.Inputs.view bs model.inputsPage)
-
-        Route.Outputs ->
-            Html.map OutputsMsg (Page.Outputs.view bs model.outputsPage)
 
         Route.Issues ->
             Html.map IssuesMsg (Page.Issues.view bs model.issuesPage)
@@ -590,7 +628,7 @@ viewActivePage bs model =
             Html.map DigestsMsg (Page.Digests.view bs model.digestsPage)
 
         Route.Subscribers ->
-            Html.map PeopleMsg (Page.People.viewSubscribersPage bs model.peoplePage)
+            Html.map OutputsMsg (Page.Outputs.view model.origin bs model.outputsPage)
 
         Route.Team ->
             Html.map PeopleMsg (Page.People.viewTeamPage bs model.peoplePage)

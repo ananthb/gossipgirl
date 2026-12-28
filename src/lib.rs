@@ -60,6 +60,7 @@ fn is_app_route(path: &str) -> bool {
         "/" | "/index.html"
             | "/login"
             | "/app"
+            | "/content"
             | "/inputs"
             | "/outputs"
             | "/subscribers"

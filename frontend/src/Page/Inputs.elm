@@ -8,7 +8,9 @@ import Html exposing (Html, a, button, code, div, form, h2, h3, input, label, li
 import Html.Attributes exposing (class, disabled, href, placeholder, rel, required, selected, target, type_, value)
 import Html.Events exposing (onClick, onInput, onSubmit)
 import Http
+import Page.Content
 import RemoteData exposing (WebData)
+import Route
 import Types exposing (Bootstrap, InputSource, TestFetchResult)
 import Ui
 
@@ -224,7 +226,8 @@ view bootstrap model =
             bootstrap.user |> Maybe.map .isAdmin |> Maybe.withDefault False
     in
     div [ class "page-wrap" ]
-        [ Ui.pageHeader
+        [ Page.Content.viewSubNav Route.Inputs
+        , Ui.pageHeader
             "Feeds"
             "Connect a GitHub or Forgejo repository to pull posts and events into your digests."
             (if isAdmin then

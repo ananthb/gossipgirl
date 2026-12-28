@@ -118,7 +118,7 @@
 .org-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 12px;
   padding: 10px 32px;
   background: var(--bg-1);
@@ -128,14 +128,14 @@
   z-index: 15;
 }
 
-.org-bar-left {
+.org-switcher {
   display: flex;
   align-items: center;
   gap: 10px;
 }
 
 .org-bar-label {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -144,10 +144,60 @@
 
 .org-bar-select {
   width: auto;
-  min-width: 220px;
+  min-width: 210px;
+  max-width: 280px;
   padding: 6px 10px;
   font-size: 13.5px;
   font-weight: 600;
+  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+
+.org-bar-select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.org-bar-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+@keyframes orgStageEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.992);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.org-stage {
+  transition: opacity 150ms ease, transform 150ms ease;
+  transform-origin: top center;
+}
+
+.org-stage.is-switching {
+  opacity: 0.22;
+  transform: translateY(6px) scale(0.994);
+  pointer-events: none;
+}
+
+.org-stage-enter {
+  animation: orgStageEnter 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: top center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .org-stage,
+  .org-stage.is-switching,
+  .org-stage-enter {
+    animation: none;
+    transition: none;
+    transform: none;
+  }
 }
 
 .mobile-bar {

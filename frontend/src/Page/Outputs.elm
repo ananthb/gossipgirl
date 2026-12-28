@@ -1,32 +1,48 @@
 module Page.Outputs exposing (Model, Msg, init, load, update, view)
 
-{-| Subscriber Lists (multi-channel audiences) and Sender Accounts (Email, WhatsApp Cloud API, WhatsApp Channels).
+{-| Unified Subscribers page: Subscriber Lists with expandable per-list Subscribers,
+Delivery Channels, Email Branding, and Embed HTML panels, plus Sender Accounts.
 -}
 
 import Api
 import Html exposing (Html, button, div, form, h2, h3, input, label, option, p, pre, select, span, table, tbody, td, text, th, thead, tr)
-import Html.Attributes exposing (checked, class, disabled, placeholder, required, selected, type_, value)
-import Html.Events exposing (onCheck, onClick, onInput, onSubmit)
+import Html.Attributes exposing (checked, class, colspan, disabled, placeholder, required, selected, title, type_, value)
+import Html.Events exposing (onCheck, onClick, onInput, onSubmit, stopPropagationOn)
 import Http
+import Json.Decode as Decode
 import Ports
 import RemoteData exposing (WebData)
-import Types exposing (Bootstrap, ListBranding, OutputChannel, SenderAccount)
+import Types exposing (Bootstrap, OutputChannel, SenderAccount, Subscriber)
 import Ui
+
+
+type ActivePanel
+    = PanelNone
+    | PanelSubscribers String
+    | PanelChannels String
+    | PanelBranding String
+    | PanelEmbed String
 
 
 type alias Model =
     { orgId : String
     , outputs : WebData (List OutputChannel)
     , accounts : WebData (List SenderAccount)
+    , listSearch : String
+    , activePanel : ActivePanel
+    , listSubscribers : WebData (List Subscriber)
+    , subSearch : String
+    , showAddSub : Bool
+    , subEmail : String
+    , subWhatsapp : String
+    , subName : String
+    , savingSub : Bool
     , showForm : Bool
     , name : String
     , description : String
     , fromEmail : String
     , optin : String
     , saving : Bool
-    , snippetOutputId : Maybe String
-    , channelsOutputId : Maybe String
-    , brandingOutputId : Maybe String
     , editBrandName : String
     , editLogoUrl : String
     , editAccentColor : String
@@ -51,8 +67,23 @@ type alias Model =
 
 
 type Msg
-    = GotOutputs (Result Http.Error (List OutputChannel))
+    = NoOp
+    | ClosePanel
+    | SetListSearch String
+    | GotOutputs (Result Http.Error (List OutputChannel))
     | GotAccounts (Result Http.Error (List SenderAccount))
+    | GotListSubscribers String (Result Http.Error (List Subscriber))
+    | SetSubSearch String
+    | ToggleAddSub
+    | SetSubEmail String
+    | SetSubWhatsapp String
+    | SetSubName String
+    | SubmitAddSub String
+    | CreatedSub String (Result Http.Error Subscriber)
+    | UnsubscribeFromList String String
+    | UnsubscribedFromList String (Result Http.Error ())
+    | DeleteSubscriber String String
+    | DeletedSubscriber String String (Result Http.Error ())
     | ToggleForm
     | SetName String
     | SetDescription String
@@ -62,9 +93,10 @@ type Msg
     | CreatedOutput (Result Http.Error OutputChannel)
     | DeleteOutput String
     | DeletedOutput String (Result Http.Error ())
-    | ToggleSnippet String
+    | ToggleSubscribers String
     | ToggleChannels String
     | ToggleBranding OutputChannel
+    | ToggleEmbed String
     | SetEditBrandName String
     | SetEditLogoUrl String
     | SetEditAccentColor String
@@ -98,15 +130,21 @@ init =
     { orgId = ""
     , outputs = RemoteData.NotAsked
     , accounts = RemoteData.NotAsked
+    , listSearch = ""
+    , activePanel = PanelNone
+    , listSubscribers = RemoteData.NotAsked
+    , subSearch = ""
+    , showAddSub = False
+    , subEmail = ""
+    , subWhatsapp = ""
+    , subName = ""
+    , savingSub = False
     , showForm = False
     , name = ""
     , description = ""
     , fromEmail = "hello@example.com"
     , optin = "double"
     , saving = False
-    , snippetOutputId = Nothing
-    , channelsOutputId = Nothing
-    , brandingOutputId = Nothing
     , editBrandName = ""
     , editLogoUrl = ""
     , editAccentColor = ""
@@ -132,7 +170,13 @@ init =
 
 load : String -> Model -> ( Model, Cmd Msg )
 load orgId model =
-    ( { model | orgId = orgId, outputs = RemoteData.Loading, accounts = RemoteData.Loading }
+    ( { model
+        | orgId = orgId
+        , outputs = RemoteData.Loading
+        , accounts = RemoteData.Loading
+        , activePanel = PanelNone
+        , listSubscribers = RemoteData.NotAsked
+      }
     , Cmd.batch
         [ Api.getOutputs orgId GotOutputs
         , Api.getAccounts orgId GotAccounts
@@ -140,14 +184,130 @@ load orgId model =
     )
 
 
+stopClick : Msg -> Html.Attribute Msg
+stopClick msg =
+    stopPropagationOn "click" (Decode.succeed ( msg, True ))
+
+
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case msg of
+        NoOp ->
+            ( model, Cmd.none )
+
+        ClosePanel ->
+            if model.activePanel == PanelNone then
+                ( model, Cmd.none )
+
+            else
+                ( { model | activePanel = PanelNone, showAddSub = False }, Cmd.none )
+
+        SetListSearch q ->
+            ( { model | listSearch = q }, Cmd.none )
+
         GotOutputs result ->
             ( { model | outputs = RemoteData.fromResult result }, Cmd.none )
 
         GotAccounts result ->
             ( { model | accounts = RemoteData.fromResult result }, Cmd.none )
+
+        GotListSubscribers outputId result ->
+            case model.activePanel of
+                PanelSubscribers activeId ->
+                    if activeId == outputId then
+                        ( { model | listSubscribers = RemoteData.fromResult result }, Cmd.none )
+
+                    else
+                        ( model, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+        SetSubSearch q ->
+            ( { model | subSearch = q }, Cmd.none )
+
+        ToggleAddSub ->
+            ( { model | showAddSub = not model.showAddSub, feedback = Nothing }, Cmd.none )
+
+        SetSubEmail v ->
+            ( { model | subEmail = v }, Cmd.none )
+
+        SetSubWhatsapp v ->
+            ( { model | subWhatsapp = v }, Cmd.none )
+
+        SetSubName v ->
+            ( { model | subName = v }, Cmd.none )
+
+        SubmitAddSub outputId ->
+            ( { model | savingSub = True, feedback = Nothing }
+            , Api.createSubscriber
+                { orgId = model.orgId
+                , email = String.trim model.subEmail
+                , whatsapp = String.trim model.subWhatsapp
+                , name = String.trim model.subName
+                , outputIds = [ outputId ]
+                }
+                (CreatedSub outputId)
+            )
+
+        CreatedSub outputId (Ok created) ->
+            let
+                labelText =
+                    if not (String.isEmpty created.email) then
+                        created.email
+
+                    else
+                        created.whatsapp
+            in
+            ( { model
+                | savingSub = False
+                , showAddSub = False
+                , subEmail = ""
+                , subWhatsapp = ""
+                , subName = ""
+                , listSubscribers = RemoteData.Loading
+                , feedback = Just ( "alert-ok", "Added " ++ labelText ++ "." )
+              }
+            , Cmd.batch
+                [ Api.getSubscribers model.orgId outputId (GotListSubscribers outputId)
+                , Api.getOutputs model.orgId GotOutputs
+                ]
+            )
+
+        CreatedSub _ (Err err) ->
+            ( { model | savingSub = False, feedback = Just ( "alert-bad", Api.httpErrorToString err ) }, Cmd.none )
+
+        UnsubscribeFromList subscriberId outputId ->
+            ( { model | feedback = Nothing }
+            , Api.unsubscribe subscriberId outputId (UnsubscribedFromList outputId)
+            )
+
+        UnsubscribedFromList outputId (Ok ()) ->
+            ( { model | feedback = Just ( "alert-ok", "Subscriber unsubscribed from this list." ) }
+            , Cmd.batch
+                [ Api.getSubscribers model.orgId outputId (GotListSubscribers outputId)
+                , Api.getOutputs model.orgId GotOutputs
+                ]
+            )
+
+        UnsubscribedFromList _ (Err err) ->
+            ( { model | feedback = Just ( "alert-bad", Api.httpErrorToString err ) }, Cmd.none )
+
+        DeleteSubscriber outputId subscriberId ->
+            ( { model | feedback = Nothing }
+            , Api.deleteSubscriber subscriberId (DeletedSubscriber outputId subscriberId)
+            )
+
+        DeletedSubscriber outputId subscriberId (Ok ()) ->
+            ( { model
+                | listSubscribers = RemoteData.map (List.filter (\s -> s.id /= subscriberId)) model.listSubscribers
+                , feedback = Just ( "alert-ok", "Subscriber deleted." )
+              }
+            , Api.getOutputs model.orgId GotOutputs
+            )
+
+        DeletedSubscriber _ _ (Err err) ->
+            ( { model | feedback = Just ( "alert-bad", Api.httpErrorToString err ) }, Cmd.none )
 
         ToggleForm ->
             ( { model | showForm = not model.showForm, feedback = Nothing }, Cmd.none )
@@ -202,20 +362,43 @@ update msg model =
             )
 
         DeletedOutput id (Ok ()) ->
+            let
+                nextPanel =
+                    case model.activePanel of
+                        PanelSubscribers pid ->
+                            if pid == id then
+                                PanelNone
+
+                            else
+                                model.activePanel
+
+                        PanelChannels pid ->
+                            if pid == id then
+                                PanelNone
+
+                            else
+                                model.activePanel
+
+                        PanelBranding pid ->
+                            if pid == id then
+                                PanelNone
+
+                            else
+                                model.activePanel
+
+                        PanelEmbed pid ->
+                            if pid == id then
+                                PanelNone
+
+                            else
+                                model.activePanel
+
+                        PanelNone ->
+                            PanelNone
+            in
             ( { model
                 | outputs = RemoteData.map (List.filter (\o -> o.id /= id)) model.outputs
-                , snippetOutputId =
-                    if model.snippetOutputId == Just id then
-                        Nothing
-
-                    else
-                        model.snippetOutputId
-                , channelsOutputId =
-                    if model.channelsOutputId == Just id then
-                        Nothing
-
-                    else
-                        model.channelsOutputId
+                , activePanel = nextPanel
                 , feedback = Just ( "alert-ok", "Subscriber list deleted." )
               }
             , Cmd.none
@@ -224,38 +407,34 @@ update msg model =
         DeletedOutput _ (Err err) ->
             ( { model | feedback = Just ( "alert-bad", Api.httpErrorToString err ) }, Cmd.none )
 
-        ToggleSnippet id ->
-            ( { model
-                | snippetOutputId =
-                    if model.snippetOutputId == Just id then
-                        Nothing
-
-                    else
-                        Just id
-                , copiedId = Nothing
-              }
-            , Cmd.none
-            )
-
-        ToggleChannels id ->
-            ( { model
-                | channelsOutputId =
-                    if model.channelsOutputId == Just id then
-                        Nothing
-
-                    else
-                        Just id
-              }
-            , Cmd.none
-            )
-
-        ToggleBranding output ->
-            if model.brandingOutputId == Just output.id then
-                ( { model | brandingOutputId = Nothing }, Cmd.none )
+        ToggleSubscribers id ->
+            if model.activePanel == PanelSubscribers id then
+                ( { model | activePanel = PanelNone, showAddSub = False }, Cmd.none )
 
             else
                 ( { model
-                    | brandingOutputId = Just output.id
+                    | activePanel = PanelSubscribers id
+                    , listSubscribers = RemoteData.Loading
+                    , subSearch = ""
+                    , showAddSub = False
+                  }
+                , Api.getSubscribers model.orgId id (GotListSubscribers id)
+                )
+
+        ToggleChannels id ->
+            if model.activePanel == PanelChannels id then
+                ( { model | activePanel = PanelNone }, Cmd.none )
+
+            else
+                ( { model | activePanel = PanelChannels id }, Cmd.none )
+
+        ToggleBranding output ->
+            if model.activePanel == PanelBranding output.id then
+                ( { model | activePanel = PanelNone }, Cmd.none )
+
+            else
+                ( { model
+                    | activePanel = PanelBranding output.id
                     , editBrandName = output.branding.brandName
                     , editLogoUrl = output.branding.logoUrl
                     , editAccentColor = output.branding.accentColor
@@ -264,6 +443,13 @@ update msg model =
                   }
                 , Cmd.none
                 )
+
+        ToggleEmbed id ->
+            if model.activePanel == PanelEmbed id then
+                ( { model | activePanel = PanelNone, copiedId = Nothing }, Cmd.none )
+
+            else
+                ( { model | activePanel = PanelEmbed id, copiedId = Nothing }, Cmd.none )
 
         SetEditBrandName v ->
             ( { model | editBrandName = v }, Cmd.none )
@@ -304,7 +490,7 @@ update msg model =
             ( { model
                 | outputs = RemoteData.map (List.map replaceItem) model.outputs
                 , savingBranding = False
-                , brandingOutputId = Nothing
+                , activePanel = PanelNone
                 , feedback = Just ( "alert-ok", "Updated branding for \"" ++ updated.name ++ "\"." )
               }
             , Cmd.none
@@ -479,8 +665,28 @@ channelLabel ch =
             other
 
 
-embedSnippet : OutputChannel -> String
-embedSnippet output =
+embedOrigin : String -> String
+embedOrigin origin =
+    let
+        trimmed =
+            String.trim origin
+    in
+    if String.isEmpty trimmed then
+        "https://news.example.com"
+
+    else if String.endsWith "/" trimmed then
+        String.dropRight 1 trimmed
+
+    else
+        trimmed
+
+
+embedSnippet : String -> OutputChannel -> String
+embedSnippet origin output =
+    let
+        base =
+            embedOrigin origin
+    in
     String.join "\n"
         [ "<form data-site-signup>"
         , "  <input type=\"email\" name=\"email\" required placeholder=\"you@example.com\" />"
@@ -489,12 +695,12 @@ embedSnippet output =
         , "  <button type=\"submit\">Subscribe</button>"
         , "  <p data-signup-status aria-live=\"polite\"></p>"
         , "</form>"
-        , "<script src=\"https://news.example.com/site-signup.js\" defer></script>"
+        , "<script src=\"" ++ base ++ "/site-signup.js\" defer></script>"
         ]
 
 
-view : Bootstrap -> Model -> Html Msg
-view bootstrap model =
+view : String -> Bootstrap -> Model -> Html Msg
+view origin bootstrap model =
     let
         isAdmin =
             bootstrap.user |> Maybe.map .isAdmin |> Maybe.withDefault False
@@ -502,17 +708,12 @@ view bootstrap model =
         allAccounts =
             RemoteData.withDefault [] model.accounts
     in
-    div [ class "page-wrap" ]
+    div [ class "page-wrap", onClick ClosePanel ]
         [ Ui.pageHeader
-            "Subscriber Lists"
-            (if bootstrap.whatsappEnabled then
-                "Each subscriber list holds the people you can reach across Email, WhatsApp Cloud API, and WhatsApp Channels."
-
-             else
-                "Each subscriber list holds the people you can reach, its sender accounts, and its signup form."
-            )
+            "Subscribers"
+            "Manage your subscriber lists, view and add subscribers per list, and configure channels, branding, and signup embeds."
             (if isAdmin then
-                [ button [ type_ "button", class "btn btn-primary", onClick ToggleForm ]
+                [ button [ type_ "button", class "btn btn-primary", stopClick ToggleForm ]
                     [ text
                         (if model.showForm then
                             "Cancel"
@@ -537,7 +738,7 @@ view bootstrap model =
 
           else
             text ""
-        , viewOutputsTable isAdmin allAccounts model
+        , viewOutputsTable origin isAdmin bootstrap allAccounts model
         , if isAdmin then
             viewAccountsSection bootstrap.whatsappEnabled model
 
@@ -548,7 +749,7 @@ view bootstrap model =
 
 viewCreateForm : Model -> Html Msg
 viewCreateForm model =
-    div [ class "card" ]
+    div [ class "card", stopClick NoOp ]
         [ h2 [] [ text "New Subscriber List" ]
         , form [ onSubmit SubmitCreate ]
             [ div [ class "form-grid" ]
@@ -588,8 +789,8 @@ viewCreateForm model =
         ]
 
 
-viewOutputsTable : Bool -> List SenderAccount -> Model -> Html Msg
-viewOutputsTable isAdmin allAccounts model =
+viewOutputsTable : String -> Bool -> Bootstrap -> List SenderAccount -> Model -> Html Msg
+viewOutputsTable origin isAdmin bootstrap allAccounts model =
     case model.outputs of
         RemoteData.NotAsked ->
             Ui.loadingCard "Loading subscriber lists…"
@@ -601,45 +802,90 @@ viewOutputsTable isAdmin allAccounts model =
             Ui.errorCard (Api.httpErrorToString err)
 
         RemoteData.Success outputs ->
+            let
+                q =
+                    String.toLower (String.trim model.listSearch)
+
+                filtered =
+                    if String.isEmpty q then
+                        outputs
+
+                    else
+                        List.filter
+                            (\o ->
+                                String.contains q (String.toLower o.name)
+                                    || String.contains q (String.toLower o.slug)
+                                    || String.contains q (String.toLower o.description)
+                            )
+                            outputs
+            in
             div [ class "card" ]
                 [ if List.isEmpty outputs then
                     Ui.emptyState "Create a subscriber list to collect subscribers and send campaigns."
 
                   else
-                    div [ class "table-wrap" ]
-                        [ table []
-                            [ thead []
-                                [ tr []
-                                    [ th [] [ text "Subscriber List" ]
-                                    , th [] [ text "Channels" ]
-                                    , th [] [ text "Opt-in" ]
-                                    , th [] [ text "Subscribers" ]
-                                    , th [] [ text "Actions" ]
+                    div []
+                        [ div [ class "filter-bar", Html.Attributes.style "margin-bottom" "14px", stopClick NoOp ]
+                            [ input
+                                [ class "input filter-input"
+                                , type_ "search"
+                                , placeholder "Filter subscriber lists…"
+                                , value model.listSearch
+                                , onInput SetListSearch
+                                ]
+                                []
+                            , span [ class "muted small" ]
+                                [ text (String.fromInt (List.length filtered) ++ " of " ++ String.fromInt (List.length outputs) ++ " lists") ]
+                            ]
+                        , if List.isEmpty filtered then
+                            Ui.emptyState "No subscriber lists match your filter."
+
+                          else
+                            div [ class "table-wrap" ]
+                                [ table []
+                                    [ thead []
+                                        [ tr []
+                                            [ th [] [ text "Subscriber List" ]
+                                            , th [] [ text "Channels" ]
+                                            , th [] [ text "Opt-in" ]
+                                            , th [] [ text "Subscribers" ]
+                                            , th [] [ text "Actions" ]
+                                            ]
+                                        ]
+                                    , tbody [] (List.concatMap (viewOutputRows origin isAdmin bootstrap allAccounts model) filtered)
                                     ]
                                 ]
-                            , tbody [] (List.concatMap (viewOutputRows isAdmin allAccounts model) outputs)
-                            ]
                         ]
                 ]
 
 
-viewOutputRows : Bool -> List SenderAccount -> Model -> OutputChannel -> List (Html Msg)
-viewOutputRows isAdmin allAccounts model item =
+viewOutputRows : String -> Bool -> Bootstrap -> List SenderAccount -> Model -> OutputChannel -> List (Html Msg)
+viewOutputRows origin isAdmin bootstrap allAccounts model item =
     let
-        isOpen =
-            model.snippetOutputId == Just item.id
+        isSubsOpen =
+            model.activePanel == PanelSubscribers item.id
 
         isChannelsOpen =
-            model.channelsOutputId == Just item.id
+            model.activePanel == PanelChannels item.id
 
         isBrandingOpen =
-            model.brandingOutputId == Just item.id
+            model.activePanel == PanelBranding item.id
 
-        snippet =
-            embedSnippet item
+        isEmbedOpen =
+            model.activePanel == PanelEmbed item.id
 
-        isCopied =
-            model.copiedId == Just item.id
+        canManageSubs =
+            isAdmin || List.member item.id bootstrap.permissions.subscriberManageIds
+
+        subCount =
+            item.subscriberCount |> Maybe.map String.fromInt |> Maybe.withDefault "0"
+
+        btnClass active =
+            if active then
+                "btn btn-sm btn-selected"
+
+            else
+                "btn btn-sm"
     in
     tr []
         [ td []
@@ -669,163 +915,388 @@ viewOutputRows isAdmin allAccounts model item =
                     )
             ]
         , td [] [ Ui.badge "" item.optin ]
-        , td [] [ span [ class "mono" ] [ text (item.subscriberCount |> Maybe.map String.fromInt |> Maybe.withDefault "—") ] ]
+        , td []
+            [ if canManageSubs then
+                button
+                    [ type_ "button"
+                    , class (btnClass isSubsOpen)
+                    , stopClick (ToggleSubscribers item.id)
+                    ]
+                    [ text (subCount ++ " subscribers") ]
+
+              else
+                span [ class "mono" ] [ text subCount ]
+            ]
         , td []
             [ div [ class "row-actions" ]
                 [ if isAdmin then
-                    button [ type_ "button", class "btn btn-sm", onClick (ToggleChannels item.id) ]
-                        [ text
-                            (if isChannelsOpen then
-                                "Hide Channels"
-
-                             else
-                                "Channels"
-                            )
-                        ]
+                    button [ type_ "button", class (btnClass isChannelsOpen), stopClick (ToggleChannels item.id) ]
+                        [ text "Channels" ]
 
                   else
                     text ""
                 , if isAdmin then
-                    button [ type_ "button", class "btn btn-sm", onClick (ToggleBranding item) ]
-                        [ text
-                            (if isBrandingOpen then
-                                "Hide Branding"
-
-                             else
-                                "Branding"
-                            )
-                        ]
+                    button [ type_ "button", class (btnClass isBrandingOpen), stopClick (ToggleBranding item) ]
+                        [ text "Branding" ]
 
                   else
                     text ""
-                , button [ type_ "button", class "btn btn-sm", onClick (ToggleSnippet item.id) ]
-                    [ text
-                        (if isOpen then
-                            "Hide Embed"
-
-                         else
-                            "Embed HTML"
-                        )
-                    ]
+                , button [ type_ "button", class (btnClass isEmbedOpen), stopClick (ToggleEmbed item.id) ]
+                    [ text "Embed HTML" ]
                 , if isAdmin then
-                    button [ type_ "button", class "btn btn-sm btn-danger", onClick (DeleteOutput item.id) ] [ text "Delete" ]
+                    button [ type_ "button", class "btn btn-sm btn-danger", stopClick (DeleteOutput item.id) ] [ text "Delete" ]
 
                   else
                     text ""
                 ]
             ]
         ]
-        :: (if isAdmin && isChannelsOpen then
-                [ tr []
-                    [ td [ Html.Attributes.colspan 5 ]
-                        [ div [ class "preview-panel" ]
-                            [ h3 [] [ text ("Delivery channels for " ++ item.name) ]
-                            , if List.isEmpty allAccounts then
-                                p [ class "muted small" ] [ text "Add a Sender Account below (Email, WhatsApp Cloud API, or WhatsApp Channel) to attach it here." ]
+        :: (if canManageSubs && isSubsOpen then
+                [ viewSubscribersDetailRow isAdmin bootstrap.whatsappEnabled item model ]
 
-                              else
-                                div [ class "check-group" ]
-                                    (List.map
-                                        (\acct ->
-                                            label [ class "check-label" ]
-                                                [ input
-                                                    [ type_ "checkbox"
-                                                    , checked (List.member acct.id item.accountIds)
-                                                    , onCheck (\_ -> ToggleOutputAccount item acct.id)
-                                                    ]
-                                                    []
-                                                , span [] [ text (acct.name ++ " (" ++ channelLabel acct.channel ++ " · " ++ acct.displayAddress ++ ")") ]
-                                                ]
-                                        )
-                                        allAccounts
-                                    )
-                            ]
-                        ]
-                    ]
-                ]
+            else if isAdmin && isChannelsOpen then
+                [ viewChannelsDetailRow allAccounts item ]
+
+            else if isAdmin && isBrandingOpen then
+                [ viewBrandingDetailRow item model ]
+
+            else if isEmbedOpen then
+                [ viewEmbedDetailRow origin item model ]
 
             else
                 []
            )
-        ++ (if isAdmin && isBrandingOpen then
-                [ tr []
-                    [ td [ Html.Attributes.colspan 5 ]
-                        [ div [ class "preview-panel" ]
-                            [ h3 [] [ text ("Email branding for " ++ item.name) ]
-                            , form [ onSubmit (SaveBranding item.id) ]
-                                [ div [ class "form-grid" ]
-                                    [ div [ class "field" ]
-                                        [ label [] [ text "Brand Name" ]
-                                        , input [ class "input", type_ "text", placeholder "Lila Arts Centre", value model.editBrandName, onInput SetEditBrandName ] []
-                                        ]
-                                    , div [ class "field" ]
-                                        [ label [] [ text "Accent Color (hex)" ]
-                                        , input [ class "input", type_ "text", placeholder "#b83b2a", value model.editAccentColor, onInput SetEditAccentColor ] []
-                                        ]
-                                    , div [ class "field" ]
-                                        [ label [] [ text "Logo URL (optional)" ]
-                                        , input [ class "input", type_ "url", placeholder "https://example.com/logo.png", value model.editLogoUrl, onInput SetEditLogoUrl ] []
-                                        ]
-                                    , div [ class "field" ]
-                                        [ label [] [ text "Site URL (optional)" ]
-                                        , input [ class "input", type_ "url", placeholder "https://example.com", value model.editSiteUrl, onInput SetEditSiteUrl ] []
-                                        ]
-                                    , div [ class "field field-full" ]
-                                        [ label [] [ text "Footer Text (optional)" ]
-                                        , input [ class "input", type_ "text", placeholder "Address or note shown above Manage/Unsubscribe links", value model.editFooterText, onInput SetEditFooterText ] []
-                                        ]
-                                    ]
-                                , div [ class "form-actions" ]
-                                    [ button [ type_ "button", class "btn btn-sm", onClick (ToggleBranding item) ] [ text "Cancel" ]
-                                    , button [ type_ "submit", class "btn btn-sm btn-primary", disabled model.savingBranding ]
-                                        [ text
-                                            (if model.savingBranding then
-                                                "Saving…"
 
-                                             else
-                                                "Save Branding"
-                                            )
-                                        ]
-                                    ]
-                                ]
+
+viewSubscribersDetailRow : Bool -> Bool -> OutputChannel -> Model -> Html Msg
+viewSubscribersDetailRow isAdmin whatsappEnabled item model =
+    tr [ class "detail-row" ]
+        [ td [ colspan 5 ]
+            [ div [ class "detail-panel", stopClick NoOp ]
+                [ div [ class "detail-panel-header" ]
+                    [ div []
+                        [ h3 [] [ text ("Subscribers in " ++ item.name) ]
+                        , p [ class "muted small" ] [ text "People subscribed to this list." ]
+                        ]
+                    , div [ class "row-actions" ]
+                        [ button [ type_ "button", class "btn btn-sm btn-primary", onClick ToggleAddSub ]
+                            [ text
+                                (if model.showAddSub then
+                                    "Cancel"
+
+                                 else
+                                    "Add Subscriber"
+                                )
                             ]
+                        , button [ type_ "button", class "detail-panel-close", title "Close", onClick ClosePanel ] [ text "×" ]
                         ]
                     ]
-                ]
-
-            else
-                []
-           )
-        ++ (if isOpen then
-                [ tr []
-                    [ td [ Html.Attributes.colspan 5 ]
-                        [ div [ class "preview-panel" ]
-                            [ div [ class "card-header" ]
-                                [ span [ class "small muted" ] [ text "Replace https://news.example.com with your GossipGirl URL before adding this form to your site." ]
-                                , button [ type_ "button", class "btn btn-sm btn-primary", onClick (CopySnippet item.id snippet) ]
+                , if model.showAddSub then
+                    form [ onSubmit (SubmitAddSub item.id) ]
+                        [ div [ class "form-grid" ]
+                            [ div [ class "field" ]
+                                [ label []
                                     [ text
-                                        (if isCopied then
-                                            "Copied!"
+                                        (if whatsappEnabled then
+                                            "Email (optional if WhatsApp set)"
 
                                          else
-                                            "Copy Snippet"
+                                            "Email"
                                         )
                                     ]
+                                , input [ class "input", type_ "email", required (not whatsappEnabled), placeholder "reader@example.com", value model.subEmail, onInput SetSubEmail ] []
                                 ]
-                            , pre [ class "code-box" ] [ text snippet ]
+                            , if whatsappEnabled then
+                                div [ class "field" ]
+                                    [ label [] [ text "WhatsApp (optional, E.164)" ]
+                                    , input [ class "input", type_ "tel", placeholder "+919876543210", value model.subWhatsapp, onInput SetSubWhatsapp ] []
+                                    ]
+
+                              else
+                                text ""
+                            , div [ class "field" ]
+                                [ label [] [ text "Name (optional)" ]
+                                , input [ class "input", type_ "text", placeholder "Alex Reader", value model.subName, onInput SetSubName ] []
+                                ]
+                            ]
+                        , div [ class "form-actions" ]
+                            [ button [ type_ "button", class "btn btn-sm", onClick ToggleAddSub ] [ text "Cancel" ]
+                            , button
+                                [ type_ "submit"
+                                , class "btn btn-sm btn-primary"
+                                , disabled
+                                    (model.savingSub
+                                        || (String.isEmpty (String.trim model.subEmail) && String.isEmpty (String.trim model.subWhatsapp))
+                                    )
+                                ]
+                                [ text
+                                    (if model.savingSub then
+                                        "Adding…"
+
+                                     else
+                                        "Add to " ++ item.name
+                                    )
+                                ]
+                            ]
+                        ]
+
+                  else
+                    text ""
+                , case model.listSubscribers of
+                    RemoteData.NotAsked ->
+                        p [ class "muted small" ] [ text "Loading subscribers…" ]
+
+                    RemoteData.Loading ->
+                        p [ class "muted small" ] [ text "Loading subscribers…" ]
+
+                    RemoteData.Failure err ->
+                        Ui.errorCard (Api.httpErrorToString err)
+
+                    RemoteData.Success subs ->
+                        let
+                            q =
+                                String.toLower (String.trim model.subSearch)
+
+                            filtered =
+                                if String.isEmpty q then
+                                    subs
+
+                                else
+                                    List.filter
+                                        (\s ->
+                                            String.contains q (String.toLower s.email)
+                                                || String.contains q (String.toLower s.name)
+                                                || String.contains q (String.toLower s.whatsapp)
+                                        )
+                                        subs
+                        in
+                        if List.isEmpty subs then
+                            Ui.emptyState "No subscribers on this list yet."
+
+                        else
+                            div []
+                                [ div [ class "filter-bar", Html.Attributes.style "margin-bottom" "12px" ]
+                                    [ input
+                                        [ class "input filter-input"
+                                        , type_ "search"
+                                        , placeholder "Filter by email or name…"
+                                        , value model.subSearch
+                                        , onInput SetSubSearch
+                                        ]
+                                        []
+                                    , span [ class "muted small" ]
+                                        [ text (String.fromInt (List.length filtered) ++ " of " ++ String.fromInt (List.length subs) ++ " subscribers") ]
+                                    ]
+                                , if List.isEmpty filtered then
+                                    Ui.emptyState "No subscribers match your filter."
+
+                                  else
+                                    div [ class "table-wrap" ]
+                                        [ table []
+                                            [ thead []
+                                                [ tr []
+                                                    [ th [] [ text "Contact" ]
+                                                    , th [] [ text "Name" ]
+                                                    , th [] [ text "List Status" ]
+                                                    , th [] [ text "Actions" ]
+                                                    ]
+                                                ]
+                                            , tbody []
+                                                (List.map
+                                                    (\s ->
+                                                        let
+                                                            listSubStatus =
+                                                                s.subscriptions
+                                                                    |> List.filter (\m -> m.outputId == item.id)
+                                                                    |> List.head
+                                                                    |> Maybe.map .status
+                                                                    |> Maybe.withDefault "confirmed"
+                                                        in
+                                                        tr []
+                                                            [ td [ class "mono small" ]
+                                                                [ if not (String.isEmpty s.email) then
+                                                                    div [] [ text s.email ]
+
+                                                                  else
+                                                                    text ""
+                                                                , if not (String.isEmpty s.whatsapp) then
+                                                                    div [ class "muted" ] [ text ("WA: " ++ s.whatsapp) ]
+
+                                                                  else
+                                                                    text ""
+                                                                ]
+                                                            , td [] [ text s.name ]
+                                                            , td []
+                                                                [ Ui.badge
+                                                                    (if listSubStatus == "confirmed" then
+                                                                        "badge-ok"
+
+                                                                     else
+                                                                        "badge-warn"
+                                                                    )
+                                                                    listSubStatus
+                                                                ]
+                                                            , td []
+                                                                [ div [ class "row-actions" ]
+                                                                    ([ if listSubStatus /= "unsubscribed" then
+                                                                        button
+                                                                            [ type_ "button"
+                                                                            , class "btn btn-sm"
+                                                                            , onClick (UnsubscribeFromList s.id item.id)
+                                                                            ]
+                                                                            [ text "Unsubscribe" ]
+
+                                                                       else
+                                                                        text ""
+                                                                     ]
+                                                                        ++ (if isAdmin then
+                                                                                [ button
+                                                                                    [ type_ "button"
+                                                                                    , class "btn btn-sm btn-danger"
+                                                                                    , onClick (DeleteSubscriber item.id s.id)
+                                                                                    ]
+                                                                                    [ text "Delete" ]
+                                                                                ]
+
+                                                                            else
+                                                                                []
+                                                                           )
+                                                                    )
+                                                                ]
+                                                            ]
+                                                    )
+                                                    filtered
+                                                )
+                                            ]
+                                        ]
+                                ]
+                ]
+            ]
+        ]
+
+
+viewChannelsDetailRow : List SenderAccount -> OutputChannel -> Html Msg
+viewChannelsDetailRow allAccounts item =
+    tr [ class "detail-row" ]
+        [ td [ colspan 5 ]
+            [ div [ class "detail-panel", stopClick NoOp ]
+                [ div [ class "detail-panel-header" ]
+                    [ h3 [] [ text ("Delivery channels for " ++ item.name) ]
+                    , button [ type_ "button", class "detail-panel-close", title "Close", onClick ClosePanel ] [ text "×" ]
+                    ]
+                , if List.isEmpty allAccounts then
+                    p [ class "muted small" ] [ text "Add a Sender Account below to attach it to this subscriber list." ]
+
+                  else
+                    div [ class "check-group" ]
+                        (List.map
+                            (\acct ->
+                                label [ class "check-label" ]
+                                    [ input
+                                        [ type_ "checkbox"
+                                        , checked (List.member acct.id item.accountIds)
+                                        , onCheck (\_ -> ToggleOutputAccount item acct.id)
+                                        ]
+                                        []
+                                    , span [] [ text (acct.name ++ " (" ++ channelLabel acct.channel ++ " · " ++ acct.displayAddress ++ ")") ]
+                                    ]
+                            )
+                            allAccounts
+                        )
+                ]
+            ]
+        ]
+
+
+viewBrandingDetailRow : OutputChannel -> Model -> Html Msg
+viewBrandingDetailRow item model =
+    tr [ class "detail-row" ]
+        [ td [ colspan 5 ]
+            [ div [ class "detail-panel", stopClick NoOp ]
+                [ div [ class "detail-panel-header" ]
+                    [ h3 [] [ text ("Email branding for " ++ item.name) ]
+                    , button [ type_ "button", class "detail-panel-close", title "Close", onClick ClosePanel ] [ text "×" ]
+                    ]
+                , form [ onSubmit (SaveBranding item.id) ]
+                    [ div [ class "form-grid" ]
+                        [ div [ class "field" ]
+                            [ label [] [ text "Brand Name" ]
+                            , input [ class "input", type_ "text", placeholder "Lila Arts Centre", value model.editBrandName, onInput SetEditBrandName ] []
+                            ]
+                        , div [ class "field" ]
+                            [ label [] [ text "Accent Color (hex)" ]
+                            , input [ class "input", type_ "text", placeholder "#b83b2a", value model.editAccentColor, onInput SetEditAccentColor ] []
+                            ]
+                        , div [ class "field" ]
+                            [ label [] [ text "Logo URL (optional)" ]
+                            , input [ class "input", type_ "url", placeholder "https://example.com/logo.png", value model.editLogoUrl, onInput SetEditLogoUrl ] []
+                            ]
+                        , div [ class "field" ]
+                            [ label [] [ text "Site URL (optional)" ]
+                            , input [ class "input", type_ "url", placeholder "https://example.com", value model.editSiteUrl, onInput SetEditSiteUrl ] []
+                            ]
+                        , div [ class "field field-full" ]
+                            [ label [] [ text "Footer Text (optional)" ]
+                            , input [ class "input", type_ "text", placeholder "Address or note shown above Manage/Unsubscribe links", value model.editFooterText, onInput SetEditFooterText ] []
+                            ]
+                        ]
+                    , div [ class "form-actions" ]
+                        [ button [ type_ "button", class "btn btn-sm", onClick ClosePanel ] [ text "Cancel" ]
+                        , button [ type_ "submit", class "btn btn-sm btn-primary", disabled model.savingBranding ]
+                            [ text
+                                (if model.savingBranding then
+                                    "Saving…"
+
+                                 else
+                                    "Save Branding"
+                                )
                             ]
                         ]
                     ]
                 ]
+            ]
+        ]
 
-            else
-                []
-           )
+
+viewEmbedDetailRow : String -> OutputChannel -> Model -> Html Msg
+viewEmbedDetailRow origin item model =
+    let
+        snippet =
+            embedSnippet origin item
+
+        isCopied =
+            model.copiedId == Just item.id
+    in
+    tr [ class "detail-row" ]
+        [ td [ colspan 5 ]
+            [ div [ class "detail-panel", stopClick NoOp ]
+                [ div [ class "detail-panel-header" ]
+                    [ div []
+                        [ h3 [] [ text ("Signup embed for " ++ item.name) ]
+                        , p [ class "small muted" ] [ text ("Paste this form into your site — it connects directly to " ++ embedOrigin origin ++ ".") ]
+                        ]
+                    , div [ class "row-actions" ]
+                        [ button [ type_ "button", class "btn btn-sm btn-primary", onClick (CopySnippet item.id snippet) ]
+                            [ text
+                                (if isCopied then
+                                    "Copied!"
+
+                                 else
+                                    "Copy Snippet"
+                                )
+                            ]
+                        , button [ type_ "button", class "detail-panel-close", title "Close", onClick ClosePanel ] [ text "×" ]
+                        ]
+                    ]
+                , pre [ class "code-box" ] [ text snippet ]
+                ]
+            ]
+        ]
 
 
 viewAccountsSection : Bool -> Model -> Html Msg
 viewAccountsSection whatsappEnabled model =
-    div [ class "card", Html.Attributes.style "margin-top" "20px" ]
+    div [ class "card", stopClick NoOp ]
         [ div [ class "card-header" ]
             [ div []
                 [ h2 [] [ text "Sender Accounts" ]
