@@ -56,6 +56,8 @@ pub enum Channel {
     WhatsApp,
     #[serde(rename = "whatsapp_channel")]
     WhatsAppChannel,
+    #[serde(rename = "instagram")]
+    Instagram,
 }
 
 impl Channel {
@@ -64,6 +66,7 @@ impl Channel {
             "email" => Some(Self::Email),
             "whatsapp" => Some(Self::WhatsApp),
             "whatsapp_channel" => Some(Self::WhatsAppChannel),
+            "instagram" => Some(Self::Instagram),
             _ => None,
         }
     }
@@ -73,11 +76,12 @@ impl Channel {
             Self::Email => "email",
             Self::WhatsApp => "whatsapp",
             Self::WhatsAppChannel => "whatsapp_channel",
+            Self::Instagram => "instagram",
         }
     }
 
     pub fn is_broadcast(self) -> bool {
-        matches!(self, Self::WhatsAppChannel)
+        matches!(self, Self::WhatsAppChannel | Self::Instagram)
     }
 }
 
@@ -117,6 +121,8 @@ pub struct ContentItem {
     pub event_date: Option<String>,
     pub summary: String,
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub media_urls: Vec<String>,
 }
 
 /// Git provider flavor supported by `hugo_git` inputs.
@@ -150,4 +156,40 @@ fn default_branch() -> String {
 
 fn default_content_paths() -> Vec<String> {
     vec!["content".to_string()]
+}
+
+/// Configuration JSON stored on an `instagram_graph` input row.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstagramGraphConfig {
+    #[serde(default)]
+    pub ig_user_id: Option<String>,
+    #[serde(default = "default_social_limit")]
+    pub limit: usize,
+}
+
+/// Configuration JSON stored on a `whatsapp_inbound` input row (WABA inbound capture).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhatsAppInboundConfig {
+    #[serde(default)]
+    pub phone_number_id: Option<String>,
+    #[serde(default)]
+    pub allowed_senders: Vec<String>,
+    #[serde(default = "default_social_limit")]
+    pub limit: usize,
+}
+
+/// Configuration JSON stored on a `whatsapp_channel` input row (WAHA / bridge polling).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhatsAppChannelInputConfig {
+    pub api_base: String,
+    pub channel_id: String,
+    #[serde(default = "default_social_limit")]
+    pub limit: usize,
+}
+
+fn default_social_limit() -> usize {
+    25
 }

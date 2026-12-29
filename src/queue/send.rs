@@ -240,7 +240,7 @@ async fn process_primary_job(env: &Env, db: &D1Database, job: &SendDeliveryJob) 
                     i.subject, i.body_markdown, i.body_html,
                     v.subject AS var_subject, v.body_markdown AS var_md, v.body_html AS var_html,
                     v.body_text AS var_text, v.template_name, v.template_lang,
-                    v.template_params_json, v.button_url_param,
+                    v.template_params_json, v.button_url_param, v.media_urls_json AS var_media_urls,
                     o.name AS list_name, o.from_name, o.from_email, o.reply_to, o.branding_json,
                     a.provider AS acct_provider, a.external_id AS acct_external_id, a.display_address AS acct_display,
                     a.config_json AS acct_config, a.secret_encrypted AS acct_secret,
@@ -272,7 +272,7 @@ async fn process_primary_job(env: &Env, db: &D1Database, job: &SendDeliveryJob) 
     }
 
     let channel = row_opt_str(&delivery, "channel").unwrap_or_else(|| "email".to_string());
-    let is_broadcast = channel == "whatsapp_channel";
+    let is_broadcast = matches!(channel.as_str(), "whatsapp_channel" | "instagram");
 
     if !is_broadcast {
         let still_active = row_opt_str(&delivery, "sub_status").as_deref() == Some("enabled")
@@ -318,6 +318,7 @@ async fn process_primary_job(env: &Env, db: &D1Database, job: &SendDeliveryJob) 
         "whatsapp" | "whatsapp_channel" => Err(Error::from(
             "WhatsApp delivery is disabled in this build (enable cargo feature 'whatsapp')",
         )),
+        "instagram" => dispatch_instagram(env, &delivery).await,
         other => Err(Error::from(format!("Unsupported channel: {other}"))),
     };
 
@@ -571,6 +572,36 @@ async fn dispatch_whatsapp_channel(
     send_whatsapp_channel_broadcast(api_base, token.as_deref(), &channel_id, &text)
         .await
         .map_err(|e| e.into_error())
+}
+
+async fn dispatch_instagram(env: &Env, delivery: &serde_json::Value) -> Result<Option<String>> {
+    let ig_user_id = row_opt_str(delivery, "acct_external_id")
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| Error::from("Instagram account missing igUserId (external_id)"))?;
+    let enc = row_opt_str(delivery, "acct_secret")
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| Error::from("Instagram account has no access token stored"))?;
+    let token = crate::crypto::decrypt_secret(env, &enc).await?;
+
+    let caption = row_opt_str(delivery, "var_text")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            let subj = row_str(delivery, "subject");
+            let body = row_str(delivery, "body_markdown");
+            if subj.trim().is_empty() {
+                body
+            } else {
+                format!("{subj}\n\n{body}")
+            }
+        });
+    let mut media_urls: Vec<String> = row_opt_str(delivery, "var_media_urls")
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    if media_urls.is_empty() {
+        media_urls =
+            crate::instagram::extract_markdown_image_urls(&row_str(delivery, "body_markdown"));
+    }
+    crate::instagram::publish_instagram_post(&ig_user_id, &token, &caption, &media_urls).await
 }
 
 async fn process_dlq_job(db: &D1Database, job: &SendDeliveryJob) -> Result<()> {

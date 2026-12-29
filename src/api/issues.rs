@@ -36,6 +36,8 @@ struct IssueVariantWrite {
     template_params: Vec<String>,
     #[serde(default)]
     button_url_param: Option<String>,
+    #[serde(default)]
+    media_urls: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -63,7 +65,8 @@ const ISSUE_QUERY: &str = "SELECT i.*, \
     (SELECT json_group_array(json_object(\
         'channel', v.channel, 'subject', v.subject, 'bodyMarkdown', v.body_markdown, \
         'bodyText', v.body_text, 'templateName', v.template_name, 'templateLang', v.template_lang, \
-        'templateParams', json(v.template_params_json), 'buttonUrlParam', v.button_url_param)) \
+        'templateParams', json(v.template_params_json), 'buttonUrlParam', v.button_url_param, \
+        'mediaUrls', json(v.media_urls_json))) \
      FROM issue_variants v WHERE v.issue_id = i.id) AS variants_json \
     FROM issues i";
 
@@ -234,13 +237,14 @@ async fn save(
             continue;
         }
         let params_json = serde_json::to_string(&v.template_params).unwrap_or_else(|_| "[]".into());
+        let media_urls_json = serde_json::to_string(&v.media_urls).unwrap_or_else(|_| "[]".into());
         statements.push(
             db.prepare(
                 "INSERT INTO issue_variants (
                     issue_id, channel, subject, body_markdown, body_text,
                     template_name, template_lang, template_params_json, button_url_param,
-                    created_at, updated_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    media_urls_json, created_at, updated_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(issue_id, channel) DO UPDATE SET
                     subject = excluded.subject,
                     body_markdown = excluded.body_markdown,
@@ -249,6 +253,7 @@ async fn save(
                     template_lang = excluded.template_lang,
                     template_params_json = excluded.template_params_json,
                     button_url_param = excluded.button_url_param,
+                    media_urls_json = excluded.media_urls_json,
                     updated_at = excluded.updated_at",
             )
             .bind(&[
@@ -261,6 +266,7 @@ async fn save(
                 js_opt_str(v.template_lang.as_deref()),
                 params_json.into(),
                 js_opt_str(v.button_url_param.as_deref()),
+                media_urls_json.into(),
                 now_iso().into(),
                 now_iso().into(),
             ])?,

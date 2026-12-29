@@ -251,9 +251,11 @@ pub enum WhatsAppWebhookEvent {
         error: Option<String>,
     },
     InboundText {
+        message_id: String,
         phone_number_id: String,
         from: String,
         text: String,
+        media_id: Option<String>,
     },
 }
 
@@ -310,13 +312,23 @@ struct WebhookErrorItem {
 
 #[derive(Deserialize)]
 struct WebhookMessage {
+    #[serde(default)]
+    id: String,
     from: String,
     text: Option<WebhookTextBody>,
+    image: Option<WebhookMediaBody>,
 }
 
 #[derive(Deserialize)]
 struct WebhookTextBody {
     body: String,
+}
+
+#[derive(Deserialize)]
+struct WebhookMediaBody {
+    id: String,
+    #[serde(default)]
+    caption: Option<String>,
 }
 
 /// Parse Meta WhatsApp Cloud API webhook payload into delivery status & inbound text events.
@@ -355,9 +367,19 @@ pub fn parse_webhook(body: &[u8]) -> std::result::Result<Vec<WhatsAppWebhookEven
             for msg in val.messages {
                 if let Some(text) = msg.text {
                     events.push(WhatsAppWebhookEvent::InboundText {
+                        message_id: msg.id,
                         phone_number_id: phone_number_id.clone(),
                         from: msg.from,
                         text: text.body,
+                        media_id: None,
+                    });
+                } else if let Some(image) = msg.image {
+                    events.push(WhatsAppWebhookEvent::InboundText {
+                        message_id: msg.id,
+                        phone_number_id: phone_number_id.clone(),
+                        from: msg.from,
+                        text: image.caption.unwrap_or_default(),
+                        media_id: Some(image.id),
                     });
                 }
             }
@@ -473,7 +495,13 @@ pub async fn handle_webhook(mut req: Request, env: Env) -> Result<Response> {
                     }
                 }
             }
-            WhatsAppWebhookEvent::InboundText { from, text, .. } => {
+            WhatsAppWebhookEvent::InboundText {
+                message_id,
+                phone_number_id,
+                from,
+                text,
+                media_id,
+            } => {
                 let Some(phone) = normalize_phone(&from) else {
                     continue;
                 };
@@ -535,13 +563,221 @@ pub async fn handle_webhook(mut req: Request, env: Env) -> Result<Response> {
                             ])
                             .await;
                     }
-                    InboundCommand::None => {}
+                    InboundCommand::None => {
+                        if let Err(e) = capture_inbound_message(
+                            &env,
+                            &db,
+                            &phone_number_id,
+                            &phone,
+                            &message_id,
+                            &text,
+                            media_id.as_deref(),
+                            &now,
+                        )
+                        .await
+                        {
+                            console_log!("whatsapp inbound capture failed: {e}");
+                        }
+                    }
                 }
             }
         }
     }
 
     json_response(&serde_json::json!({ "ok": true }), 200)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn capture_inbound_message(
+    env: &Env,
+    db: &D1Database,
+    phone_number_id: &str,
+    sender_phone: &str,
+    message_id: &str,
+    text: &str,
+    media_id: Option<&str>,
+    now: &str,
+) -> Result<()> {
+    let trimmed_text = text.trim();
+    if trimmed_text.is_empty() && media_id.is_none() {
+        return Ok(());
+    }
+    let rows = db
+        .prepare(
+            "SELECT i.id, i.org_id, i.config_json, i.secret_encrypted AS input_secret,
+                    a.external_id AS acct_phone_number_id, a.secret_encrypted AS acct_secret
+             FROM inputs i
+             LEFT JOIN accounts a ON a.id = i.account_id
+             WHERE i.kind = 'whatsapp_inbound' AND i.enabled = 1",
+        )
+        .all()
+        .await?
+        .results::<serde_json::Value>()?;
+
+    let item_key = if !message_id.trim().is_empty() {
+        message_id.trim().to_string()
+    } else {
+        generate_id()
+    };
+    let published_at = crate::inputs::hugo_git::normalize_date_prefix(now)
+        .unwrap_or_else(|| now.chars().take(10).collect());
+    let title = trimmed_text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(|l| {
+            let mut chars = l.chars();
+            let s: String = chars.by_ref().take(90).collect();
+            if chars.next().is_some() {
+                format!("{}…", s.trim_end())
+            } else {
+                s
+            }
+        })
+        .unwrap_or_else(|| "WhatsApp Note".to_string());
+
+    for row in &rows {
+        let cfg: crate::types::WhatsAppInboundConfig =
+            serde_json::from_str(&crate::db::row_str(row, "config_json")).unwrap_or(
+                crate::types::WhatsAppInboundConfig {
+                    phone_number_id: None,
+                    allowed_senders: Vec::new(),
+                    limit: 25,
+                },
+            );
+        let expected_pnid = cfg
+            .phone_number_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                row_opt_str(row, "acct_phone_number_id")
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|_| "")
+            });
+        let acct_pnid = row_opt_str(row, "acct_phone_number_id").unwrap_or_default();
+        let target_pnid = cfg
+            .phone_number_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(acct_pnid.trim());
+        let _ = expected_pnid;
+        if !target_pnid.is_empty() && !phone_number_id.is_empty() && target_pnid != phone_number_id
+        {
+            continue;
+        }
+        // Require explicit allowlist so unsolicited senders cannot inject digest content.
+        let allowed = !cfg.allowed_senders.is_empty()
+            && cfg.allowed_senders.iter().any(|s| {
+                normalize_phone(s)
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(sender_phone))
+            });
+        if !allowed {
+            continue;
+        }
+
+        let input_id = crate::db::row_str(row, "id");
+        let org_id = crate::db::row_str(row, "org_id");
+        let mut media_urls = Vec::new();
+        if let Some(mid) = media_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let secret_enc =
+                row_opt_str(row, "acct_secret").or_else(|| row_opt_str(row, "input_secret"));
+            if let Ok(token) = resolve_whatsapp_token(env, secret_enc.as_deref()).await {
+                if let Ok(public_url) = mirror_whatsapp_media_to_r2(env, &org_id, mid, &token).await
+                {
+                    media_urls.push(public_url);
+                }
+            }
+        }
+        let media_urls_json = serde_json::to_string(&media_urls).unwrap_or_else(|_| "[]".into());
+        let row_id = generate_id();
+        db.prepare(
+            "INSERT INTO captured_input_items (
+                id, org_id, input_id, item_key, title, body, url, media_urls_json,
+                sender_address, published_at, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)
+             ON CONFLICT(input_id, item_key) DO NOTHING",
+        )
+        .bind(&[
+            row_id.into(),
+            org_id.into(),
+            input_id.into(),
+            item_key.as_str().into(),
+            title.as_str().into(),
+            trimmed_text.into(),
+            media_urls_json.into(),
+            sender_phone.into(),
+            published_at.as_str().into(),
+            now.into(),
+        ])?
+        .run()
+        .await?;
+    }
+    Ok(())
+}
+
+async fn mirror_whatsapp_media_to_r2(
+    env: &Env,
+    org_id: &str,
+    media_id: &str,
+    access_token: &str,
+) -> Result<String> {
+    let meta_url = format!(
+        "https://graph.facebook.com/{META_API_VERSION}/{}",
+        urlencoding::encode(media_id)
+    );
+    let headers = Headers::new();
+    headers.set("Authorization", &format!("Bearer {access_token}"))?;
+    let mut init = RequestInit::new();
+    init.with_method(Method::Get).with_headers(headers);
+    let req = Request::new_with_init(&meta_url, &init)?;
+    let mut resp = Fetch::Request(req).send().await?;
+    if !(200..300).contains(&resp.status_code()) {
+        return Err(Error::from("Failed to resolve WhatsApp media URL"));
+    }
+    let meta: serde_json::Value = resp.json().await?;
+    let Some(dl_url) = meta.get("url").and_then(|v| v.as_str()) else {
+        return Err(Error::from("WhatsApp media metadata missing url"));
+    };
+    let mime = meta
+        .get("mime_type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("image/jpeg");
+    let ext = match mime {
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => "jpg",
+    };
+
+    let dl_headers = Headers::new();
+    dl_headers.set("Authorization", &format!("Bearer {access_token}"))?;
+    let mut dl_init = RequestInit::new();
+    dl_init.with_method(Method::Get).with_headers(dl_headers);
+    let dl_req = Request::new_with_init(dl_url, &dl_init)?;
+    let mut dl_resp = Fetch::Request(dl_req).send().await?;
+    if !(200..300).contains(&dl_resp.status_code()) {
+        return Err(Error::from("Failed to download WhatsApp media bytes"));
+    }
+    let bytes = dl_resp.bytes().await?;
+    let safe_id: String = media_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let key = format!("whatsapp-{org_id}-{safe_id}.{ext}");
+    let bucket = env.bucket("MEDIA")?;
+    let mut http_meta = HttpMetadata::default();
+    http_meta.content_type = Some(mime.to_string());
+    bucket
+        .put(&key, bytes)
+        .http_metadata(http_meta)
+        .execute()
+        .await?;
+    Ok(format!("{}/media/{key}", public_base_url(env, None)))
 }
 
 // ---------------------------------------------------------------------------
@@ -837,13 +1073,16 @@ mod tests {
               "value": {
                 "metadata": { "phone_number_id": "12345" },
                 "statuses": [{ "id": "wamid.1", "status": "delivered" }],
-                "messages": [{ "from": "919876543210", "text": { "body": "STOP" } }]
+                "messages": [
+                  { "id": "wamid.in1", "from": "919876543210", "text": { "body": "STOP" } },
+                  { "id": "wamid.in2", "from": "919876543210", "image": { "id": "media_99", "caption": "Event poster" } }
+                ]
               }
             }]
           }]
         }"#;
         let events = parse_webhook(raw).unwrap();
-        assert_eq!(events.len(), 2);
+        assert_eq!(events.len(), 3);
         assert_eq!(
             events[0],
             WhatsAppWebhookEvent::Status {
@@ -855,9 +1094,21 @@ mod tests {
         assert_eq!(
             events[1],
             WhatsAppWebhookEvent::InboundText {
+                message_id: "wamid.in1".to_string(),
                 phone_number_id: "12345".to_string(),
                 from: "919876543210".to_string(),
                 text: "STOP".to_string(),
+                media_id: None,
+            }
+        );
+        assert_eq!(
+            events[2],
+            WhatsAppWebhookEvent::InboundText {
+                message_id: "wamid.in2".to_string(),
+                phone_number_id: "12345".to_string(),
+                from: "919876543210".to_string(),
+                text: "Event poster".to_string(),
+                media_id: Some("media_99".to_string()),
             }
         );
         assert_eq!(classify_inbound_command("stop"), InboundCommand::OptOut);

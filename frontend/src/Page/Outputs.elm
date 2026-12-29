@@ -5,6 +5,7 @@ Delivery Channels, Email Branding, and Embed HTML panels, plus Sender Accounts.
 -}
 
 import Api
+import Browser.Navigation as Nav
 import Html exposing (Html, button, div, form, h2, h3, input, label, option, p, pre, select, span, table, tbody, td, text, th, thead, tr)
 import Html.Attributes exposing (checked, class, colspan, disabled, placeholder, required, selected, title, type_, value)
 import Html.Events exposing (onCheck, onClick, onInput, onSubmit, stopPropagationOn)
@@ -130,6 +131,8 @@ type Msg
     | SavedEditAccount (Result Http.Error SenderAccount)
     | DeleteAccount String
     | DeletedAccount String (Result Http.Error ())
+    | ConnectInstagram
+    | GotInstagramOAuth (Result Http.Error Types.InstagramOAuthStart)
     | DismissFeedback
 
 
@@ -567,6 +570,9 @@ update msg model =
                         "whatsapp_channel" ->
                             "whatsapp_channel"
 
+                        "instagram" ->
+                            "instagram_graph"
+
                         _ ->
                             "cloudflare_email"
             in
@@ -709,6 +715,30 @@ update msg model =
             )
 
         DeletedAccount _ (Err err) ->
+            ( { model | feedback = Just ( "alert-bad", Api.httpErrorToString err ) }, Cmd.none )
+
+        ConnectInstagram ->
+            ( { model | feedback = Nothing }
+            , Api.startInstagramOAuth model.orgId GotInstagramOAuth
+            )
+
+        GotInstagramOAuth (Ok res) ->
+            case res.authUrl of
+                Just url ->
+                    ( model, Nav.load url )
+
+                Nothing ->
+                    ( { model
+                        | feedback =
+                            Just
+                                ( "alert-bad"
+                                , "Instagram OAuth is not configured on this instance (set META_APP_ID and META_APP_SECRET)."
+                                )
+                      }
+                    , Cmd.none
+                    )
+
+        GotInstagramOAuth (Err err) ->
             ( { model | feedback = Just ( "alert-bad", Api.httpErrorToString err ) }, Cmd.none )
 
         DismissFeedback ->
@@ -1388,21 +1418,25 @@ viewAccountsSection whatsappEnabled model =
                 , p [ class "muted small" ]
                     [ text
                         (if whatsappEnabled then
-                            "Configure Email, WhatsApp Cloud API, and WhatsApp Channel accounts, then attach them to any Subscriber List."
+                            "Configure Email, Instagram Business, WhatsApp Cloud API, and WhatsApp Channel accounts, then attach them to any Subscriber List."
 
                          else
-                            "Configure Email sender accounts and attach them to any Subscriber List."
+                            "Configure Email and Instagram Business sender accounts, then attach them to any Subscriber List."
                         )
                     ]
                 ]
-            , button [ type_ "button", class "btn btn-primary", onClick ToggleAccountForm ]
-                [ text
-                    (if model.showAccountForm then
-                        "Cancel"
+            , div [ class "row-actions" ]
+                [ button [ type_ "button", class "btn", onClick ConnectInstagram ]
+                    [ text "Connect Instagram" ]
+                , button [ type_ "button", class "btn btn-primary", onClick ToggleAccountForm ]
+                    [ text
+                        (if model.showAccountForm then
+                            "Cancel"
 
-                     else
-                        "Add Sender Account"
-                    )
+                         else
+                            "Add Sender Account"
+                        )
+                    ]
                 ]
             ]
         , if model.showAccountForm then
@@ -1526,6 +1560,7 @@ viewAccountForm whatsappEnabled model =
                 [ label [] [ text "Channel" ]
                 , select [ class "select", onInput SetAcctChannel ]
                     (option [ value "email", selected (model.acctChannel == "email") ] [ text "Email (Cloudflare Email Service)" ]
+                        :: option [ value "instagram", selected (model.acctChannel == "instagram") ] [ text "Instagram Business (Meta Graph API)" ]
                         :: (if whatsappEnabled then
                                 [ option [ value "whatsapp", selected (model.acctChannel == "whatsapp") ] [ text "WhatsApp Cloud API (1:1 subscribers)" ]
                                 , option [ value "whatsapp_channel", selected (model.acctChannel == "whatsapp_channel") ] [ text "WhatsApp Channel (broadcast)" ]
@@ -1546,6 +1581,9 @@ viewAccountForm whatsappEnabled model =
                             "whatsapp" ->
                                 "Display Phone Number"
 
+                            "instagram" ->
+                                "Instagram @handle"
+
                             _ ->
                                 "Channel Name / Invite URL"
                         )
@@ -1561,6 +1599,9 @@ viewAccountForm whatsappEnabled model =
 
                             "whatsapp" ->
                                 "+91 98765 43210"
+
+                            "instagram" ->
+                                "@yourhandle"
 
                             _ ->
                                 "Events Updates Channel"
@@ -1603,6 +1644,9 @@ viewAccountForm whatsappEnabled model =
                         [ text
                             (if model.acctChannel == "whatsapp" then
                                 "Meta Phone Number ID"
+
+                             else if model.acctChannel == "instagram" then
+                                "Instagram Business User ID"
 
                              else
                                 "WhatsApp Channel ID"

@@ -129,6 +129,13 @@ pub async fn handle(req: Request, env: Env, path: &str) -> Result<Response> {
         return crate::whatsapp::handle_signup_callback(req, &env, &db, &principal).await;
     }
 
+    if path == "/api/instagram/oauth/start" && method == Method::Get {
+        return crate::instagram::handle_oauth_start(&req, &env, &db, &principal).await;
+    }
+    if path == "/api/instagram/oauth/callback" && method == Method::Get {
+        return crate::instagram::handle_oauth_callback(&req, &env, &db, &principal).await;
+    }
+
     if path == "/api/outputs" {
         return match method {
             Method::Get => outputs::list(&req, &db, &principal).await,

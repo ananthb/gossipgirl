@@ -4,7 +4,9 @@ module Types exposing
     , DigestRule
     , FetchedItem
     , InputSource
+    , InstagramOAuthStart
     , Issue
+    , IssueVariant
     , ListBranding
     , Org
     , OrgBilling
@@ -27,7 +29,9 @@ module Types exposing
     , emptyPermissions
     , fetchedItemDecoder
     , inputSourceDecoder
+    , instagramOAuthStartDecoder
     , issueDecoder
+    , issueVariantDecoder
     , orgBillingDecoder
     , orgDecoder
     , outputChannelDecoder
@@ -128,14 +132,27 @@ type alias Stats =
 type alias InputSource =
     { id : String
     , name : String
+    , kind : String
+    , accountId : Maybe String
     , provider : String
     , baseUrl : String
     , repo : String
     , branch : String
     , contentGlob : String
     , siteBaseUrl : String
+    , igUserId : String
+    , phoneNumberId : String
+    , allowedSenders : List String
+    , channelId : String
     , hasToken : Bool
     , createdAt : String
+    }
+
+
+type alias InstagramOAuthStart =
+    { enabled : Bool
+    , authUrl : Maybe String
+    , redirectUri : String
     }
 
 
@@ -193,12 +210,26 @@ type alias OutputChannel =
     }
 
 
+type alias IssueVariant =
+    { channel : String
+    , subject : String
+    , bodyMarkdown : String
+    , bodyText : String
+    , templateName : String
+    , templateLang : String
+    , templateParams : List String
+    , buttonUrlParam : String
+    , mediaUrls : List String
+    }
+
+
 type alias Issue =
     { id : String
     , subject : String
     , bodyMarkdown : String
     , status : String
     , outputIds : List String
+    , variants : List IssueVariant
     , sentCount : Int
     , totalRecipients : Int
     , createdAt : String
@@ -466,14 +497,28 @@ inputSourceDecoder =
     D.succeed InputSource
         |> andMap (D.field "id" D.string)
         |> andMap (optFieldEither "name" "name" D.string "")
+        |> andMap (optFieldEither "kind" "kind" D.string "hugo_git")
+        |> andMap (maybeFieldEither "accountId" "account_id" D.string)
         |> andMap (config "provider" D.string "github")
         |> andMap (config "apiBase" D.string "")
         |> andMap (config "repo" D.string "")
         |> andMap (config "branch" D.string "main")
         |> andMap (config "contentPaths" (D.list D.string |> D.map (String.join ", ")) "content")
         |> andMap (config "siteBaseUrl" D.string "")
+        |> andMap (config "igUserId" D.string "")
+        |> andMap (config "phoneNumberId" D.string "")
+        |> andMap (config "allowedSenders" (D.list D.string) [])
+        |> andMap (config "channelId" D.string "")
         |> andMap (optFieldEither "hasSecret" "hasToken" D.bool False)
         |> andMap (optFieldEither "createdAt" "created_at" D.string "")
+
+
+instagramOAuthStartDecoder : Decoder InstagramOAuthStart
+instagramOAuthStartDecoder =
+    D.succeed InstagramOAuthStart
+        |> andMap (optFieldEither "enabled" "enabled" D.bool False)
+        |> andMap (maybeFieldEither "authUrl" "auth_url" D.string)
+        |> andMap (optFieldEither "redirectUri" "redirect_uri" D.string "")
 
 
 fetchedItemDecoder : Decoder FetchedItem
@@ -545,6 +590,20 @@ outputChannelDecoder =
         |> andMap (optFieldEither "createdAt" "created_at" D.string "")
 
 
+issueVariantDecoder : Decoder IssueVariant
+issueVariantDecoder =
+    D.succeed IssueVariant
+        |> andMap (optFieldEither "channel" "channel" D.string "")
+        |> andMap (optFieldEither "subject" "subject" D.string "")
+        |> andMap (optFieldEither "bodyMarkdown" "body_markdown" D.string "")
+        |> andMap (optFieldEither "bodyText" "body_text" D.string "")
+        |> andMap (optFieldEither "templateName" "template_name" D.string "")
+        |> andMap (optFieldEither "templateLang" "template_lang" D.string "")
+        |> andMap (optFieldEither "templateParams" "template_params" (D.list D.string) [])
+        |> andMap (optFieldEither "buttonUrlParam" "button_url_param" D.string "")
+        |> andMap (optFieldEither "mediaUrls" "media_urls" (D.list D.string) [])
+
+
 issueDecoder : Decoder Issue
 issueDecoder =
     D.succeed Issue
@@ -553,6 +612,7 @@ issueDecoder =
         |> andMap (optFieldEither "bodyMarkdown" "body_markdown" D.string "")
         |> andMap (optFieldEither "status" "status" D.string "draft")
         |> andMap (optFieldEither "outputIds" "output_ids" (D.list D.string) [])
+        |> andMap (optFieldEither "variants" "variants" (D.list issueVariantDecoder) [])
         |> andMap (optFieldEither "sentCount" "sent_count" D.int 0)
         |> andMap (optFieldEither "totalCount" "totalRecipients" D.int 0)
         |> andMap (optFieldEither "createdAt" "created_at" D.string "")

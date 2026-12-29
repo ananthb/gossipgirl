@@ -13,6 +13,7 @@ mod digest;
 mod email;
 mod helpers;
 mod inputs;
+mod instagram;
 mod queue;
 mod shell;
 mod signup;
@@ -98,6 +99,11 @@ async fn queue(message_batch: MessageBatch<()>, env: Env, _ctx: Context) -> Resu
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     console_error_panic_hook::set_once();
+    if let Ok(db) = env.d1("DB") {
+        if let Err(e) = instagram::refresh_expiring_tokens(&env, &db).await {
+            console_log!("instagram token refresh failed: {e}");
+        }
+    }
     if let Err(e) = digest::scheduler::run_scheduled(&env).await {
         console_log!("scheduled digest run failed: {e}");
     }

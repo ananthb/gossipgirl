@@ -11,7 +11,7 @@ import Http
 import Page.Content
 import RemoteData exposing (WebData)
 import Route
-import Types exposing (Bootstrap, Issue, OutputChannel)
+import Types exposing (Bootstrap, Issue, IssueVariant, OutputChannel)
 import Ui
 
 
@@ -23,6 +23,11 @@ type alias Model =
     , subject : String
     , bodyMarkdown : String
     , selectedOutputIds : List String
+    , waBodyText : String
+    , waTemplateName : String
+    , waTemplateLang : String
+    , igCaption : String
+    , igMediaUrls : String
     , testEmail : String
     , saving : Bool
     , busyIssueId : Maybe String
@@ -39,6 +44,11 @@ type Msg
     | SetSubject String
     | SetBodyMarkdown String
     | ToggleOutput String
+    | SetWaBodyText String
+    | SetWaTemplateName String
+    | SetWaTemplateLang String
+    | SetIgCaption String
+    | SetIgMediaUrls String
     | SetTestEmail String
     | SubmitForm
     | SavedIssue (Result Http.Error Issue)
@@ -60,6 +70,11 @@ init =
     , subject = ""
     , bodyMarkdown = ""
     , selectedOutputIds = []
+    , waBodyText = ""
+    , waTemplateName = ""
+    , waTemplateLang = "en"
+    , igCaption = ""
+    , igMediaUrls = ""
     , testEmail = ""
     , saving = False
     , busyIssueId = Nothing
@@ -93,18 +108,42 @@ update msg model =
                 , subject = ""
                 , bodyMarkdown = ""
                 , selectedOutputIds = []
+                , waBodyText = ""
+                , waTemplateName = ""
+                , waTemplateLang = "en"
+                , igCaption = ""
+                , igMediaUrls = ""
                 , feedback = Nothing
               }
             , Cmd.none
             )
 
         OpenEditForm issue ->
+            let
+                findVariant ch =
+                    List.filter (\v -> v.channel == ch) issue.variants |> List.head
+
+                waVar =
+                    findVariant "whatsapp"
+
+                igVar =
+                    findVariant "instagram"
+            in
             ( { model
                 | showForm = True
                 , editingId = Just issue.id
                 , subject = issue.subject
                 , bodyMarkdown = issue.bodyMarkdown
                 , selectedOutputIds = issue.outputIds
+                , waBodyText = waVar |> Maybe.map .bodyText |> Maybe.withDefault ""
+                , waTemplateName = waVar |> Maybe.map .templateName |> Maybe.withDefault ""
+                , waTemplateLang =
+                    waVar
+                        |> Maybe.map .templateLang
+                        |> Maybe.andThen (\s -> if String.isEmpty s then Nothing else Just s)
+                        |> Maybe.withDefault "en"
+                , igCaption = igVar |> Maybe.map .bodyText |> Maybe.withDefault ""
+                , igMediaUrls = igVar |> Maybe.map (.mediaUrls >> String.join "\n") |> Maybe.withDefault ""
                 , feedback = Nothing
               }
             , Cmd.none
@@ -122,15 +161,72 @@ update msg model =
         ToggleOutput id ->
             ( { model | selectedOutputIds = Ui.toggleMember id model.selectedOutputIds }, Cmd.none )
 
+        SetWaBodyText v ->
+            ( { model | waBodyText = v }, Cmd.none )
+
+        SetWaTemplateName v ->
+            ( { model | waTemplateName = v }, Cmd.none )
+
+        SetWaTemplateLang v ->
+            ( { model | waTemplateLang = v }, Cmd.none )
+
+        SetIgCaption v ->
+            ( { model | igCaption = v }, Cmd.none )
+
+        SetIgMediaUrls v ->
+            ( { model | igMediaUrls = v }, Cmd.none )
+
         SetTestEmail v ->
             ( { model | testEmail = v }, Cmd.none )
 
         SubmitForm ->
             let
+                igUrls =
+                    model.igMediaUrls
+                        |> String.lines
+                        |> List.concatMap (String.split ",")
+                        |> List.map String.trim
+                        |> List.filter (not << String.isEmpty)
+
+                waVariants =
+                    if String.isEmpty (String.trim model.waBodyText) && String.isEmpty (String.trim model.waTemplateName) then
+                        []
+
+                    else
+                        [ { channel = "whatsapp"
+                          , subject = ""
+                          , bodyMarkdown = ""
+                          , bodyText = String.trim model.waBodyText
+                          , templateName = String.trim model.waTemplateName
+                          , templateLang = String.trim model.waTemplateLang
+                          , templateParams = []
+                          , buttonUrlParam = ""
+                          , mediaUrls = []
+                          }
+                        ]
+
+                igVariants =
+                    if String.isEmpty (String.trim model.igCaption) && List.isEmpty igUrls then
+                        []
+
+                    else
+                        [ { channel = "instagram"
+                          , subject = ""
+                          , bodyMarkdown = ""
+                          , bodyText = String.trim model.igCaption
+                          , templateName = ""
+                          , templateLang = ""
+                          , templateParams = []
+                          , buttonUrlParam = ""
+                          , mediaUrls = igUrls
+                          }
+                        ]
+
                 payload =
                     { subject = String.trim model.subject
                     , bodyMarkdown = model.bodyMarkdown
                     , outputIds = model.selectedOutputIds
+                    , variants = waVariants ++ igVariants
                     }
             in
             ( { model | saving = True, feedback = Nothing }
@@ -363,6 +459,44 @@ viewEditor bootstrap model =
                         , placeholder "# Hello readers\n\nWrite your campaign in Markdown…"
                         , value model.bodyMarkdown
                         , onInput SetBodyMarkdown
+                        ]
+                        []
+                    ]
+                , div [ class "field field-full" ]
+                    [ label [] [ text "WhatsApp Variant (optional)" ]
+                    , textarea
+                        [ class "textarea"
+                        , placeholder "Optional plain-text override for WhatsApp subscribers (defaults to Subject + Markdown)"
+                        , value model.waBodyText
+                        , onInput SetWaBodyText
+                        ]
+                        []
+                    ]
+                , div [ class "field" ]
+                    [ label [] [ text "WhatsApp Template Name (optional)" ]
+                    , input [ class "input", type_ "text", placeholder "weekly_digest", value model.waTemplateName, onInput SetWaTemplateName ] []
+                    ]
+                , div [ class "field" ]
+                    [ label [] [ text "WhatsApp Template Language" ]
+                    , input [ class "input", type_ "text", placeholder "en", value model.waTemplateLang, onInput SetWaTemplateLang ] []
+                    ]
+                , div [ class "field field-full" ]
+                    [ label [] [ text "Instagram Caption (optional)" ]
+                    , textarea
+                        [ class "textarea"
+                        , placeholder "Optional Instagram caption override (up to 2,200 chars; defaults to Subject + Markdown)"
+                        , value model.igCaption
+                        , onInput SetIgCaption
+                        ]
+                        []
+                    ]
+                , div [ class "field field-full" ]
+                    [ label [] [ text "Instagram Image URLs (1–10 public https:// URLs, one per line; falls back to Markdown images)" ]
+                    , textarea
+                        [ class "textarea"
+                        , placeholder "https://lists.example.com/media/poster.jpg"
+                        , value model.igMediaUrls
+                        , onInput SetIgMediaUrls
                         ]
                         []
                     ]
