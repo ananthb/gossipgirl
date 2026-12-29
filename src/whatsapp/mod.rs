@@ -551,11 +551,13 @@ pub async fn handle_webhook(mut req: Request, env: Env) -> Result<Response> {
 /// `GET /api/whatsapp/signup-config`: issues a one-shot `signup_states` nonce
 /// and returns Meta Embedded Signup config for the frontend.
 pub async fn handle_signup_config(
+    req: &Request,
     env: &Env,
     db: &D1Database,
     principal: &Principal,
 ) -> Result<Response> {
-    let org_id = match crate::db::resolve_admin_org_id(principal, None) {
+    let requested_org = crate::db::query_param(req, "orgId");
+    let org_id = match crate::db::resolve_admin_org_id(principal, requested_org.as_deref()) {
         Ok(id) => id,
         Err(msg) => return json_error("org_admin_required", msg, 403),
     };

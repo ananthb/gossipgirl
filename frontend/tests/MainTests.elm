@@ -29,26 +29,31 @@ routeTests =
     describe "Route parsing and serialization"
         [ test "parses root path as Dashboard" <|
             \_ -> Expect.equal Dashboard (parsePath "/")
+        , test "parses /content" <|
+            \_ -> Expect.equal Content (parsePath "/content")
         , test "parses /inputs" <|
             \_ -> Expect.equal Inputs (parsePath "/inputs")
-        , test "parses /outputs" <|
-            \_ -> Expect.equal Outputs (parsePath "/outputs")
         , test "parses /issues" <|
             \_ -> Expect.equal Issues (parsePath "/issues")
         , test "parses /digests" <|
             \_ -> Expect.equal Digests (parsePath "/digests")
-        , test "parses /subscribers and legacy /people" <|
+        , test "parses /subscribers and legacy /outputs and /people" <|
             \_ ->
                 Expect.equal
-                    ( Subscribers, Subscribers, Team )
-                    ( parsePath "/subscribers", parsePath "/people", parsePath "/team" )
+                    ( Subscribers, Subscribers, Subscribers )
+                    ( parsePath "/subscribers", parsePath "/outputs", parsePath "/people" )
+        , test "parses /team and /account" <|
+            \_ ->
+                Expect.equal
+                    ( Team, Account )
+                    ( parsePath "/team", parsePath "/account" )
         , test "parses unknown path as NotFound" <|
             \_ -> Expect.equal NotFound (parsePath "/unknown/path")
         , test "round-trips known routes via toPath" <|
             \_ ->
-                [ Dashboard, Inputs, Outputs, Issues, Digests, People ]
+                [ Dashboard, Content, Inputs, Issues, Digests, Subscribers, Team, Account ]
                     |> List.map (\r -> parsePath (Route.toPath r))
-                    |> Expect.equal [ Dashboard, Inputs, Outputs, Issues, Digests, People ]
+                    |> Expect.equal [ Dashboard, Content, Inputs, Issues, Digests, Subscribers, Team, Account ]
         ]
 
 
@@ -62,7 +67,9 @@ permissionTests =
             Just { id = "u2", email = "editor@example.com", name = "Editor", isAdmin = False }
 
         perms =
-            { inputReadIds = [ "in-1" ]
+            { orgAdminIds = []
+            , orgBillingIds = []
+            , inputReadIds = [ "in-1" ]
             , outputDraftIds = [ "out-1" ]
             , outputPublishIds = [ "out-2" ]
             , subscriberManageIds = []

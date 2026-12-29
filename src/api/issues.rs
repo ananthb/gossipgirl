@@ -5,8 +5,8 @@ use worker::*;
 
 use crate::auth::Principal;
 use crate::db::{
-    count_query, js_opt_str, lists_single_org, output_ids, query_param, row_i64, row_opt_str,
-    row_str, target_statements, Destinations,
+    js_opt_str, lists_single_org, output_ids, query_param, row_i64, row_opt_str, row_str,
+    target_statements, Destinations,
 };
 use crate::email::render::{
     markdown_to_html, wrap_html_branded, wrap_text, EmailBranding, EmailFooter,
@@ -447,19 +447,7 @@ pub async fn publish(
         );
     }
 
-    let est_recipients = count_query(
-        db,
-        "SELECT COUNT(DISTINCT ep.id) AS cnt
-         FROM issue_outputs target
-         JOIN output_accounts oa ON oa.output_id = target.output_id
-         JOIN accounts a ON a.id = oa.account_id AND a.enabled = 1 AND a.delivery_mode = 'direct'
-         JOIN endpoint_subscriptions es ON es.output_id = target.output_id AND es.status = 'confirmed'
-         JOIN subscriber_endpoints ep ON ep.id = es.endpoint_id AND ep.channel = a.channel AND ep.status = 'active'
-         JOIN subscribers s ON s.id = ep.subscriber_id AND s.status = 'enabled'
-         WHERE target.issue_id = ?",
-        &[id.into()],
-    )
-    .await?;
+    let est_recipients = crate::api::billing::estimate_issue_deliveries(db, id).await?;
     if let Err((needed, available)) =
         crate::api::billing::check_org_can_publish(env, db, &org_id, est_recipients).await?
     {

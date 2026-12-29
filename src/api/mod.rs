@@ -122,7 +122,7 @@ pub async fn handle(req: Request, env: Env, path: &str) -> Result<Response> {
 
     #[cfg(feature = "whatsapp")]
     if path == "/api/whatsapp/signup-config" && method == Method::Get {
-        return crate::whatsapp::handle_signup_config(&env, &db, &principal).await;
+        return crate::whatsapp::handle_signup_config(&req, &env, &db, &principal).await;
     }
     #[cfg(feature = "whatsapp")]
     if path == "/api/whatsapp/signup/callback" && method == Method::Post {

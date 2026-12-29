@@ -276,15 +276,6 @@ pub async fn run_digest(
                 &finished,
             )
             .await?;
-            db.prepare("UPDATE digests SET last_run_at = ?, updated_at = ? WHERE id = ? AND updated_at = ?")
-                .bind(&[
-                    finished.clone().into(),
-                    finished.into(),
-                    digest.id.clone().into(),
-                    digest.updated_at.clone().into(),
-                ])?
-                .run()
-                .await?;
         }
         return Ok(DigestRunResult {
             skipped_empty: true,
@@ -394,6 +385,25 @@ pub async fn run_digest(
     }
 
     if digest.approval_mode == "auto_send" {
+        let est = crate::api::billing::estimate_issue_deliveries(db, &issue_id).await?;
+        if let Err((needed, available)) =
+            crate::api::billing::check_org_can_publish(env, db, &digest.org_id, est).await?
+        {
+            let msg = format!("Insufficient credits: need {needed}, have {available}.");
+            let finished = now_iso();
+            record_digest_run(
+                db,
+                &digest.id,
+                "failed",
+                plain_items.len() as i64,
+                Some(&issue_id),
+                Some(&msg),
+                started_at,
+                &finished,
+            )
+            .await?;
+            return Err(Error::from(msg));
+        }
         let queued = enqueue_issue_deliveries(env, db, &issue_id, &now)
             .await
             .and_then(|count| {
