@@ -144,6 +144,35 @@ pub async fn import_listmonk(
         })
         .to_string();
 
+        let existing_output = db
+            .prepare("SELECT org_id FROM outputs WHERE id = ?")
+            .bind(&[id.into()])?
+            .first::<serde_json::Value>(None)
+            .await?;
+        if let Some(row) = existing_output {
+            if crate::db::row_str(&row, "org_id") != org_id {
+                return json_error(
+                    "forbidden",
+                    &format!("List ID '{id}' belongs to another organization."),
+                    403,
+                );
+            }
+        }
+        let existing_acct = db
+            .prepare("SELECT org_id FROM accounts WHERE id = ?")
+            .bind(&[acct_id.as_str().into()])?
+            .first::<serde_json::Value>(None)
+            .await?;
+        if let Some(row) = existing_acct {
+            if crate::db::row_str(&row, "org_id") != org_id {
+                return json_error(
+                    "forbidden",
+                    &format!("Sender account ID '{acct_id}' belongs to another organization."),
+                    403,
+                );
+            }
+        }
+
         db.batch(vec![
             db.prepare(
                 "INSERT INTO outputs (id, org_id, name, slug, description, from_name, from_email, reply_to, double_optin, public_signup, created_at, updated_at)
@@ -201,6 +230,17 @@ pub async fn import_listmonk(
         lists_imported += 1;
     }
 
+    let org_output_rows = db
+        .prepare("SELECT id FROM outputs WHERE org_id = ?")
+        .bind(&[org_id.as_str().into()])?
+        .all()
+        .await?
+        .results::<serde_json::Value>()?;
+    let org_output_ids: std::collections::HashSet<String> = org_output_rows
+        .iter()
+        .map(|r| crate::db::row_str(r, "id"))
+        .collect();
+
     for sub in &body.subscribers {
         let Some(email) = normalize_email(&sub.email) else {
             continue;
@@ -238,7 +278,7 @@ pub async fn import_listmonk(
             ])?];
         for m in &sub.subscriptions {
             let oid = m.output_id.trim();
-            if oid.is_empty() {
+            if oid.is_empty() || !org_output_ids.contains(oid) {
                 continue;
             }
             let st = match m.status.as_str() {
@@ -283,7 +323,14 @@ pub async fn import_listmonk(
     }
 
     for camp in &body.campaigns {
-        if camp.output_ids.is_empty() || camp.subject.trim().is_empty() {
+        let valid_output_ids: Vec<&str> = camp
+            .output_ids
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|oid| !oid.is_empty() && org_output_ids.contains(*oid))
+            .collect();
+        if valid_output_ids.is_empty() || camp.subject.trim().is_empty() {
             continue;
         }
         let cid = camp
@@ -305,7 +352,7 @@ pub async fn import_listmonk(
             .bind(&[
                 cid.as_str().into(),
                 org_id.as_str().into(),
-                camp.output_ids[0].as_str().into(),
+                valid_output_ids[0].into(),
                 camp.subject.trim().into(),
                 camp.body_markdown.as_str().into(),
                 js_opt_str(camp.body_html.as_deref()),
@@ -315,12 +362,18 @@ pub async fn import_listmonk(
                 now.as_str().into(),
                 now.as_str().into(),
             ])?];
-        for oid in &camp.output_ids {
+        for oid in &valid_output_ids {
             stmts.push(
                 db.prepare(
-                    "INSERT OR IGNORE INTO issue_outputs (issue_id, output_id) VALUES (?, ?)",
+                    "INSERT OR IGNORE INTO issue_outputs (issue_id, output_id)
+                     SELECT ?, ? WHERE EXISTS (SELECT 1 FROM issues WHERE id = ? AND org_id = ?)",
                 )
-                .bind(&[cid.as_str().into(), oid.as_str().into()])?,
+                .bind(&[
+                    cid.as_str().into(),
+                    (*oid).into(),
+                    cid.as_str().into(),
+                    org_id.as_str().into(),
+                ])?,
             );
         }
         db.batch(stmts).await?;

@@ -59,6 +59,34 @@ pub fn verify_hmac_sha256_hex(payload: &str, signature: &str, secret: &str) -> b
     expected.as_bytes().ct_eq(signature.as_bytes()).into()
 }
 
+/// Estimate total billable deliveries for an issue (direct recipients + broadcast accounts).
+pub async fn estimate_issue_deliveries(db: &D1Database, issue_id: &str) -> Result<i64> {
+    let direct = crate::db::count_query(
+        db,
+        "SELECT COUNT(DISTINCT ep.id) AS cnt
+         FROM issue_outputs target
+         JOIN output_accounts oa ON oa.output_id = target.output_id
+         JOIN accounts a ON a.id = oa.account_id AND a.enabled = 1 AND a.delivery_mode = 'direct'
+         JOIN endpoint_subscriptions es ON es.output_id = target.output_id AND es.status = 'confirmed'
+         JOIN subscriber_endpoints ep ON ep.id = es.endpoint_id AND ep.channel = a.channel AND ep.status = 'active'
+         JOIN subscribers s ON s.id = ep.subscriber_id AND s.status = 'enabled'
+         WHERE target.issue_id = ?",
+        &[issue_id.into()],
+    )
+    .await?;
+    let broadcast = crate::db::count_query(
+        db,
+        "SELECT COUNT(DISTINCT a.id) AS cnt
+         FROM issue_outputs target
+         JOIN output_accounts oa ON oa.output_id = target.output_id
+         JOIN accounts a ON a.id = oa.account_id AND a.enabled = 1 AND a.delivery_mode = 'broadcast'
+         WHERE target.issue_id = ?",
+        &[issue_id.into()],
+    )
+    .await?;
+    Ok(direct + broadcast)
+}
+
 /// Preflight check before publishing a campaign: returns `Ok(Ok(()))` if allowed,
 /// or `Ok(Err((needed, available)))` if insufficient credits.
 pub async fn check_org_can_publish(
@@ -321,9 +349,37 @@ pub async fn create_order(
         );
     }
     let order: serde_json::Value = resp.json().await?;
+    let order_id = order
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    if order_id.is_empty() {
+        return json_error(
+            "razorpay_error",
+            "Razorpay order creation returned no order ID.",
+            502,
+        );
+    }
+    let now = now_iso();
+    db.prepare(
+        "INSERT INTO billing_orders (order_id, org_id, credits, currency, amount, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'created', ?, ?)",
+    )
+    .bind(&[
+        order_id.into(),
+        org_id.into(),
+        js_i64(body.credits),
+        currency.as_str().into(),
+        js_i64(amount),
+        now.as_str().into(),
+        now.as_str().into(),
+    ])?
+    .run()
+    .await?;
     json_response(
         &serde_json::json!({
-            "orderId": order.get("id").and_then(|v| v.as_str()).unwrap_or(""),
+            "orderId": order_id,
             "amount": amount,
             "currency": currency,
             "credits": body.credits,
@@ -339,8 +395,12 @@ struct VerifyPaymentBody {
     razorpay_order_id: String,
     razorpay_payment_id: String,
     razorpay_signature: String,
-    credits: i64,
-    currency: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    credits: Option<i64>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    currency: Option<String>,
 }
 
 /// `POST /api/orgs/:id/billing/verify`: verify Razorpay Checkout signature and credit org.
@@ -358,11 +418,16 @@ pub async fn verify_payment(
         Ok(b) => b,
         Err(e) => return json_error("invalid_body", &format!("Invalid verify payload: {e}"), 400),
     };
-    let currency = body.currency.trim().to_ascii_uppercase();
-    let amount = match compute_order_amount(body.credits, &currency) {
-        Ok(a) => a,
-        Err(msg) => return json_error("invalid_credits", msg, 400),
-    };
+    let order_id = body.razorpay_order_id.trim();
+    let payment_id = body.razorpay_payment_id.trim();
+    let signature = body.razorpay_signature.trim();
+    if order_id.is_empty() || payment_id.is_empty() || signature.is_empty() {
+        return json_error(
+            "invalid_body",
+            "Order ID, payment ID, and signature are required.",
+            400,
+        );
+    }
     let Some(key_secret) = secret_async(env, "RAZORPAY_KEY_SECRET").await else {
         return json_error(
             "billing_unconfigured",
@@ -370,28 +435,38 @@ pub async fn verify_payment(
             503,
         );
     };
-    let signed_payload = format!(
-        "{}|{}",
-        body.razorpay_order_id.trim(),
-        body.razorpay_payment_id.trim()
-    );
-    if !verify_hmac_sha256_hex(&signed_payload, body.razorpay_signature.trim(), &key_secret) {
+    let signed_payload = format!("{order_id}|{payment_id}");
+    if !verify_hmac_sha256_hex(&signed_payload, signature, &key_secret) {
         return json_error(
             "invalid_signature",
             "Payment signature verification failed.",
             400,
         );
     }
-    let credited = record_captured_payment(
-        db,
-        org_id,
-        body.razorpay_payment_id.trim(),
-        body.razorpay_order_id.trim(),
-        amount,
-        body.credits,
-        &currency,
-    )
-    .await?;
+    let order_row = db
+        .prepare("SELECT credits, currency, amount FROM billing_orders WHERE order_id = ? AND org_id = ?")
+        .bind(&[order_id.into(), org_id.into()])?
+        .first::<serde_json::Value>(None)
+        .await?;
+    let Some(order_row) = order_row else {
+        return json_error(
+            "order_not_found",
+            "No matching billing order was found for this organization.",
+            404,
+        );
+    };
+    let credits = row_i64(&order_row, "credits");
+    let currency = row_str(&order_row, "currency");
+    let amount = row_i64(&order_row, "amount");
+    let credited =
+        record_captured_payment(db, org_id, payment_id, order_id, amount, credits, &currency)
+            .await?;
+    let now = now_iso();
+    let _ = db
+        .prepare("UPDATE billing_orders SET status = 'captured', updated_at = ? WHERE order_id = ?")
+        .bind(&[now.into(), order_id.into()])?
+        .run()
+        .await;
     json_response(
         &serde_json::json!({ "ok": true, "credited": credited }),
         200,

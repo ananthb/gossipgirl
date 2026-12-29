@@ -47,13 +47,16 @@ pub async fn fetch_items(cfg: &HugoGitConfig, token: Option<&str>) -> Result<Vec
     };
 
     let tree: GitTreeResponse = get_json(&tree_url, cfg.provider, token).await?;
-    let candidate_paths: Vec<String> = tree
+    let mut candidate_paths: Vec<String> = tree
         .tree
         .into_iter()
         .filter(|e| e.entry_type == "blob" && path_matches(&e.path, cfg))
         .map(|e| e.path)
-        .take(100)
         .collect();
+    // Reverse-sort paths so date-prefixed posts (e.g. 2026/...) are fetched first
+    // and cap at 45 to stay within Cloudflare Workers' 50-subrequest budget.
+    candidate_paths.sort_by(|a, b| b.cmp(a));
+    candidate_paths.truncate(45);
 
     let mut items = Vec::new();
     for path in candidate_paths {
@@ -168,23 +171,32 @@ fn path_matches(path: &str, cfg: &HugoGitConfig) -> bool {
         return false;
     }
 
-    let in_content_path = if cfg.content_paths.is_empty() {
-        path.starts_with("content/")
+    let matched_prefix: Option<String> = if cfg.content_paths.is_empty() {
+        path.starts_with("content/").then(|| "content/".to_string())
     } else {
-        cfg.content_paths.iter().any(|prefix| {
+        cfg.content_paths.iter().find_map(|prefix| {
             let clean = prefix.trim().trim_matches('/');
-            clean.is_empty() || path.starts_with(&format!("{clean}/"))
+            if clean.is_empty() {
+                Some(String::new())
+            } else {
+                let with_slash = format!("{clean}/");
+                path.starts_with(&with_slash).then_some(with_slash)
+            }
         })
     };
-    if !in_content_path {
+    let Some(prefix) = matched_prefix else {
         return false;
-    }
+    };
 
     if cfg.include_sections.is_empty() {
         return true;
     }
 
-    let rel = path.strip_prefix("content/").unwrap_or(path);
+    let rel = if prefix.is_empty() {
+        path
+    } else {
+        path.strip_prefix(&prefix).unwrap_or(path)
+    };
     let section = rel.split('/').next().unwrap_or("");
     cfg.include_sections
         .iter()
@@ -506,7 +518,9 @@ pub fn filter_items(
             }
             _ => match (since_ymd.as_deref(), item.published_at.as_deref()) {
                 (None, _) => true,
-                (Some(since), Some(pub_d)) => pub_d > since,
+                // Use >= so posts published later the same day are not dropped;
+                // digest_sent_items deduplicates items already sent on that day.
+                (Some(since), Some(pub_d)) => pub_d >= since,
                 (Some(_), None) => false,
             },
         })
@@ -632,8 +646,35 @@ Join us downtown for talks and coffee.
         assert_eq!(recent.len(), 1);
         assert_eq!(recent[0].item_key, "new");
 
+        // Same-day posts are included (digest_sent_items prevents duplicates).
+        let same_day = filter_items(
+            items.clone(),
+            "published_since_last_run",
+            Some("2026-10-15T08:00:00Z"),
+            7,
+            "2026-10-16",
+        );
+        assert_eq!(same_day.len(), 1);
+        assert_eq!(same_day[0].item_key, "new");
+
         let upcoming = filter_items(items, "upcoming_days", None, 7, "2026-10-16");
         assert_eq!(upcoming.len(), 1);
         assert_eq!(upcoming[0].item_key, "event-soon");
+    }
+
+    #[test]
+    fn path_matches_strips_custom_content_prefix_for_include_sections() {
+        let cfg = HugoGitConfig {
+            provider: GitProvider::Github,
+            api_base: None,
+            repo: "org/site".to_string(),
+            branch: "main".to_string(),
+            content_paths: vec!["site/content".to_string()],
+            include_sections: vec!["posts".to_string()],
+            site_base_url: "https://example.com".to_string(),
+        };
+        assert!(path_matches("site/content/posts/hello.md", &cfg));
+        assert!(!path_matches("site/content/notes/hello.md", &cfg));
+        assert!(!path_matches("site/content/posts/_index.md", &cfg));
     }
 }

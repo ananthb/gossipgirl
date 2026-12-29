@@ -44,15 +44,31 @@ impl UtcTime {
 }
 
 /// Evaluate whether a standard 5-field cron expression (`min hour dom month dow`)
+/// matches `time` at hourly granularity (used by the hourly Cloudflare Worker cron).
+/// Validates the minute field syntax (`0..=59`) without failing on non-zero minutes
+/// or slight trigger jitter (e.g. `:01`).
+pub fn cron_matches_hour(expr: &str, time: &UtcTime) -> bool {
+    let fields: Vec<&str> = expr.split_whitespace().collect();
+    if fields.len() != 5 {
+        return false;
+    }
+    let minute_valid = (0..=59).any(|m| field_matches(fields[0], m, 0, 59, false));
+    minute_valid
+        && field_matches(fields[1], time.hour, 0, 23, false)
+        && field_matches(fields[2], time.day, 1, 31, false)
+        && field_matches(fields[3], time.month, 1, 12, false)
+        && field_matches(fields[4], time.weekday, 0, 7, true)
+}
+
+/// Evaluate whether a standard 5-field cron expression (`min hour dom month dow`)
 /// matches `time`. Supports `*`, `*/step`, single values, ranges `a-b`, comma lists,
 /// and Sunday as either `0` or `7`.
+#[allow(dead_code)]
 pub fn cron_matches(expr: &str, time: &UtcTime) -> bool {
     let fields: Vec<&str> = expr.split_whitespace().collect();
     if fields.len() != 5 {
         return false;
     }
-    // Hourly Worker trigger checks minute match when minute is fixed or wildcard;
-    // because the cron trigger runs at :00, match fields directly.
     field_matches(fields[0], time.minute, 0, 59, false)
         && field_matches(fields[1], time.hour, 0, 23, false)
         && field_matches(fields[2], time.day, 1, 31, false)
@@ -112,7 +128,7 @@ pub async fn run_scheduled(env: &Env) -> Result<()> {
 
     for row in &rows {
         let schedule = row_str(row, "schedule_cron");
-        if !cron_matches(&schedule, &now) {
+        if !cron_matches_hour(&schedule, &now) {
             continue;
         }
         let last_run_at = row
@@ -171,5 +187,14 @@ mod tests {
         };
         assert!(cron_matches("0 9 * * 0", &sunday));
         assert!(cron_matches("0 9 * * 7", &sunday));
+
+        let monday_901 = UtcTime {
+            minute: 1,
+            ..monday_9am
+        };
+        assert!(cron_matches_hour("0 9 * * 1", &monday_901));
+        assert!(cron_matches_hour("30 9 * * 1", &monday_9am));
+        assert!(!cron_matches_hour("99 9 * * 1", &monday_9am));
+        assert!(!cron_matches_hour("30 10 * * 1", &monday_9am));
     }
 }
