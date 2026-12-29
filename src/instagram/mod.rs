@@ -131,10 +131,8 @@ pub async fn handle_oauth_callback(
         match k.as_ref() {
             "code" => code = Some(v.into_owned()),
             "state" => state = Some(v.into_owned()),
-            "error_description" | "error" => {
-                if error_msg.is_none() {
-                    error_msg = Some(v.into_owned());
-                }
+            "error_description" | "error" if error_msg.is_none() => {
+                error_msg = Some(v.into_owned());
             }
             _ => {}
         }

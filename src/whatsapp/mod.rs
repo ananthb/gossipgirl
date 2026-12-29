@@ -770,8 +770,10 @@ async fn mirror_whatsapp_media_to_r2(
         .collect();
     let key = format!("whatsapp-{org_id}-{safe_id}.{ext}");
     let bucket = env.bucket("MEDIA")?;
-    let mut http_meta = HttpMetadata::default();
-    http_meta.content_type = Some(mime.to_string());
+    let http_meta = HttpMetadata {
+        content_type: Some(mime.to_string()),
+        ..Default::default()
+    };
     bucket
         .put(&key, bytes)
         .http_metadata(http_meta)
