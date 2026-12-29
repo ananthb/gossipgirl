@@ -27,7 +27,7 @@ jobs:
       - name: Build Elm bundle
         run: ./scripts/build-frontend.sh
       - name: Run Elm tests
-        run: (cd frontend && ../node_modules/.bin/elm-test)
+        run: (cd frontend && ../node_modules/.bin/elm-test --compiler ../node_modules/.bin/elm)
 
   cargo:
     name: Cargo (fmt, test, clippy)
