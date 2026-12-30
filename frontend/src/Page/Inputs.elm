@@ -8,17 +8,21 @@ import Html exposing (Html, a, button, code, div, form, h2, h3, input, label, li
 import Html.Attributes exposing (class, disabled, href, placeholder, rel, required, selected, target, type_, value)
 import Html.Events exposing (onClick, onInput, onSubmit)
 import Http
+import Json.Encode as E
 import Page.Content
 import RemoteData exposing (WebData)
 import Route
-import Types exposing (Bootstrap, InputSource, TestFetchResult)
+import Types exposing (Bootstrap, InputSource, SenderAccount, TestFetchResult)
 import Ui
 
 
 type alias Model =
     { orgId : String
     , inputs : WebData (List InputSource)
+    , accounts : WebData (List SenderAccount)
     , showForm : Bool
+    , kind : String
+    , accountId : String
     , name : String
     , provider : String
     , baseUrl : String
@@ -26,6 +30,10 @@ type alias Model =
     , branch : String
     , contentGlob : String
     , siteBaseUrl : String
+    , igUserId : String
+    , phoneNumberId : String
+    , allowedSenders : String
+    , channelId : String
     , token : String
     , saving : Bool
     , testingId : Maybe String
@@ -36,7 +44,10 @@ type alias Model =
 
 type Msg
     = GotInputs (Result Http.Error (List InputSource))
+    | GotAccounts (Result Http.Error (List SenderAccount))
     | ToggleForm
+    | SetKind String
+    | SetAccountId String
     | SetName String
     | SetProvider String
     | SetBaseUrl String
@@ -44,6 +55,10 @@ type Msg
     | SetBranch String
     | SetContentGlob String
     | SetSiteBaseUrl String
+    | SetIgUserId String
+    | SetPhoneNumberId String
+    | SetAllowedSenders String
+    | SetChannelId String
     | SetToken String
     | SubmitCreate
     | CreatedInput (Result Http.Error InputSource)
@@ -58,7 +73,10 @@ init : Model
 init =
     { orgId = ""
     , inputs = RemoteData.NotAsked
+    , accounts = RemoteData.NotAsked
     , showForm = False
+    , kind = "hugo_git"
+    , accountId = ""
     , name = ""
     , provider = "github"
     , baseUrl = "https://api.github.com"
@@ -66,6 +84,10 @@ init =
     , branch = "main"
     , contentGlob = "content/posts"
     , siteBaseUrl = ""
+    , igUserId = ""
+    , phoneNumberId = ""
+    , allowedSenders = ""
+    , channelId = ""
     , token = ""
     , saving = False
     , testingId = Nothing
@@ -76,8 +98,11 @@ init =
 
 load : String -> Model -> ( Model, Cmd Msg )
 load orgId model =
-    ( { model | orgId = orgId, inputs = RemoteData.Loading }
-    , Api.getInputs orgId GotInputs
+    ( { model | orgId = orgId, inputs = RemoteData.Loading, accounts = RemoteData.Loading }
+    , Cmd.batch
+        [ Api.getInputs orgId GotInputs
+        , Api.getAccounts orgId GotAccounts
+        ]
     )
 
 
@@ -87,8 +112,17 @@ update msg model =
         GotInputs result ->
             ( { model | inputs = RemoteData.fromResult result }, Cmd.none )
 
+        GotAccounts result ->
+            ( { model | accounts = RemoteData.fromResult result }, Cmd.none )
+
         ToggleForm ->
             ( { model | showForm = not model.showForm, feedback = Nothing }, Cmd.none )
+
+        SetKind v ->
+            ( { model | kind = v, accountId = "" }, Cmd.none )
+
+        SetAccountId v ->
+            ( { model | accountId = v }, Cmd.none )
 
         SetName v ->
             ( { model | name = v }, Cmd.none )
@@ -122,20 +156,87 @@ update msg model =
         SetSiteBaseUrl v ->
             ( { model | siteBaseUrl = v }, Cmd.none )
 
+        SetIgUserId v ->
+            ( { model | igUserId = v }, Cmd.none )
+
+        SetPhoneNumberId v ->
+            ( { model | phoneNumberId = v }, Cmd.none )
+
+        SetAllowedSenders v ->
+            ( { model | allowedSenders = v }, Cmd.none )
+
+        SetChannelId v ->
+            ( { model | channelId = v }, Cmd.none )
+
         SetToken v ->
             ( { model | token = v }, Cmd.none )
 
         SubmitCreate ->
+            let
+                configVal =
+                    case model.kind of
+                        "instagram_graph" ->
+                            E.object
+                                ((if String.isEmpty (String.trim model.igUserId) then
+                                    []
+
+                                  else
+                                    [ ( "igUserId", E.string (String.trim model.igUserId) ) ]
+                                 )
+                                    ++ [ ( "limit", E.int 25 ) ]
+                                )
+
+                        "whatsapp_inbound" ->
+                            let
+                                senders =
+                                    model.allowedSenders
+                                        |> String.split ","
+                                        |> List.map String.trim
+                                        |> List.filter (not << String.isEmpty)
+                            in
+                            E.object
+                                ((if String.isEmpty (String.trim model.phoneNumberId) then
+                                    []
+
+                                  else
+                                    [ ( "phoneNumberId", E.string (String.trim model.phoneNumberId) ) ]
+                                 )
+                                    ++ [ ( "allowedSenders", E.list E.string senders )
+                                       , ( "limit", E.int 25 )
+                                       ]
+                                )
+
+                        "whatsapp_channel" ->
+                            E.object
+                                [ ( "apiBase", E.string (String.trim model.baseUrl) )
+                                , ( "channelId", E.string (String.trim model.channelId) )
+                                , ( "limit", E.int 25 )
+                                ]
+
+                        _ ->
+                            E.object
+                                [ ( "provider", E.string model.provider )
+                                , ( "apiBase", E.string (String.trim model.baseUrl) )
+                                , ( "repo", E.string (String.trim model.repo) )
+                                , ( "branch", E.string (String.trim model.branch) )
+                                , ( "contentPaths", E.list E.string [ String.trim model.contentGlob ] )
+                                , ( "siteBaseUrl", E.string (String.trim model.siteBaseUrl) )
+                                ]
+
+                maybeAccountId =
+                    if String.isEmpty (String.trim model.accountId) then
+                        Nothing
+
+                    else
+                        Just (String.trim model.accountId)
+            in
             ( { model | saving = True, feedback = Nothing }
             , Api.createInput
                 { orgId = model.orgId
                 , name = String.trim model.name
-                , provider = model.provider
-                , baseUrl = String.trim model.baseUrl
-                , repo = String.trim model.repo
-                , branch = String.trim model.branch
-                , contentGlob = String.trim model.contentGlob
-                , siteBaseUrl = String.trim model.siteBaseUrl
+                , kind = model.kind
+                , accountId = maybeAccountId
+                , config = configVal
                 , token = model.token
                 }
                 CreatedInput
@@ -268,46 +369,141 @@ view bootstrap model =
 
 viewCreateForm : Model -> Html Msg
 viewCreateForm model =
+    let
+        accts =
+            RemoteData.withDefault [] model.accounts
+
+        matchingAccounts =
+            case model.kind of
+                "instagram_graph" ->
+                    List.filter (\a -> a.channel == "instagram") accts
+
+                "whatsapp_inbound" ->
+                    List.filter (\a -> a.channel == "whatsapp") accts
+
+                "whatsapp_channel" ->
+                    List.filter (\a -> a.channel == "whatsapp_channel") accts
+
+                _ ->
+                    []
+    in
     div [ class "card" ]
         [ h2 [] [ text "New Feed" ]
         , form [ onSubmit SubmitCreate ]
             [ div [ class "form-grid" ]
                 [ div [ class "field" ]
                     [ label [] [ text "Display Name" ]
-                    , input [ class "input", type_ "text", required True, placeholder "Engineering Blog", value model.name, onInput SetName ] []
+                    , input [ class "input", type_ "text", required True, placeholder "Engineering Blog / Instagram Feed", value model.name, onInput SetName ] []
                     ]
                 , div [ class "field" ]
-                    [ label [] [ text "Provider" ]
-                    , select [ class "select", onInput SetProvider ]
-                        [ option [ value "github", selected (model.provider == "github") ] [ text "GitHub" ]
-                        , option [ value "forgejo", selected (model.provider == "forgejo") ] [ text "Forgejo" ]
+                    [ label [] [ text "Feed Type" ]
+                    , select [ class "select", onInput SetKind ]
+                        [ option [ value "hugo_git", selected (model.kind == "hugo_git") ] [ text "Hugo Git Repo (GitHub / Forgejo)" ]
+                        , option [ value "instagram_graph", selected (model.kind == "instagram_graph") ] [ text "Instagram Business Feed" ]
+                        , option [ value "whatsapp_inbound", selected (model.kind == "whatsapp_inbound") ] [ text "WhatsApp Inbound Capture (WABA)" ]
+                        , option [ value "whatsapp_channel", selected (model.kind == "whatsapp_channel") ] [ text "WhatsApp Channel / Group Bridge" ]
                         ]
                     ]
-                , div [ class "field" ]
-                    [ label [] [ text "API Base URL" ]
-                    , input [ class "input", type_ "url", required True, placeholder "https://api.github.com", value model.baseUrl, onInput SetBaseUrl ] []
-                    ]
-                , div [ class "field" ]
-                    [ label [] [ text "Repository (owner/name)" ]
-                    , input [ class "input", type_ "text", required True, placeholder "org/site-repo", value model.repo, onInput SetRepo ] []
-                    ]
-                , div [ class "field" ]
-                    [ label [] [ text "Branch" ]
-                    , input [ class "input", type_ "text", required True, placeholder "main", value model.branch, onInput SetBranch ] []
-                    ]
-                , div [ class "field" ]
-                    [ label [] [ text "Content Folder" ]
-                    , input [ class "input mono", type_ "text", required True, placeholder "content/posts", value model.contentGlob, onInput SetContentGlob ] []
-                    ]
-                , div [ class "field" ]
-                    [ label [] [ text "Public Site Base URL" ]
-                    , input [ class "input", type_ "url", required True, placeholder "https://example.com", value model.siteBaseUrl, onInput SetSiteBaseUrl ] []
-                    ]
-                , div [ class "field" ]
-                    [ label [] [ text "Access Token (optional)" ]
-                    , input [ class "input", type_ "password", placeholder "Optional token for private repos", value model.token, onInput SetToken ] []
-                    ]
                 ]
+            , case model.kind of
+                "instagram_graph" ->
+                    div [ class "form-grid" ]
+                        [ div [ class "field" ]
+                            [ label [] [ text "Connected Instagram Account (optional)" ]
+                            , select [ class "select", onInput SetAccountId ]
+                                (option [ value "", selected (model.accountId == "") ] [ text "— Manual IG User ID & Token —" ]
+                                    :: List.map
+                                        (\a ->
+                                            option [ value a.id, selected (model.accountId == a.id) ]
+                                                [ text (a.name ++ " (" ++ a.displayAddress ++ ")") ]
+                                        )
+                                        matchingAccounts
+                                )
+                            ]
+                        , div [ class "field" ]
+                            [ label [] [ text "Instagram Business User ID (if not using connected account)" ]
+                            , input [ class "input mono", type_ "text", placeholder "17841400000000000", value model.igUserId, onInput SetIgUserId ] []
+                            ]
+                        , div [ class "field" ]
+                            [ label [] [ text "Access Token (optional override)" ]
+                            , input [ class "input", type_ "password", placeholder "EAA...", value model.token, onInput SetToken ] []
+                            ]
+                        ]
+
+                "whatsapp_inbound" ->
+                    div [ class "form-grid" ]
+                        [ div [ class "field" ]
+                            [ label [] [ text "Connected WhatsApp Account (optional)" ]
+                            , select [ class "select", onInput SetAccountId ]
+                                (option [ value "", selected (model.accountId == "") ] [ text "— Enter Phone Number ID manually —" ]
+                                    :: List.map
+                                        (\a ->
+                                            option [ value a.id, selected (model.accountId == a.id) ]
+                                                [ text (a.name ++ " (" ++ a.displayAddress ++ ")") ]
+                                        )
+                                        matchingAccounts
+                                )
+                            ]
+                        , div [ class "field" ]
+                            [ label [] [ text "Meta Phone Number ID (optional if account selected)" ]
+                            , input [ class "input mono", type_ "text", placeholder "123456789012345", value model.phoneNumberId, onInput SetPhoneNumberId ] []
+                            ]
+                        , div [ class "field field-full" ]
+                            [ label [] [ text "Allowed Editor Phone Numbers (comma-separated E.164)" ]
+                            , input [ class "input mono", type_ "text", required True, placeholder "+919876543210, +14155550199", value model.allowedSenders, onInput SetAllowedSenders ] []
+                            ]
+                        ]
+
+                "whatsapp_channel" ->
+                    div [ class "form-grid" ]
+                        [ div [ class "field" ]
+                            [ label [] [ text "Bridge API Base URL" ]
+                            , input [ class "input", type_ "url", required True, placeholder "https://wa-gateway.example.com/api", value model.baseUrl, onInput SetBaseUrl ] []
+                            ]
+                        , div [ class "field" ]
+                            [ label [] [ text "Channel / Group ID" ]
+                            , input [ class "input mono", type_ "text", required True, placeholder "120363000000000000@newsletter", value model.channelId, onInput SetChannelId ] []
+                            ]
+                        , div [ class "field" ]
+                            [ label [] [ text "Bridge Bearer Token (optional)" ]
+                            , input [ class "input", type_ "password", placeholder "Optional bridge auth token", value model.token, onInput SetToken ] []
+                            ]
+                        ]
+
+                _ ->
+                    div [ class "form-grid" ]
+                        [ div [ class "field" ]
+                            [ label [] [ text "Provider" ]
+                            , select [ class "select", onInput SetProvider ]
+                                [ option [ value "github", selected (model.provider == "github") ] [ text "GitHub" ]
+                                , option [ value "forgejo", selected (model.provider == "forgejo") ] [ text "Forgejo" ]
+                                ]
+                            ]
+                        , div [ class "field" ]
+                            [ label [] [ text "API Base URL" ]
+                            , input [ class "input", type_ "url", required True, placeholder "https://api.github.com", value model.baseUrl, onInput SetBaseUrl ] []
+                            ]
+                        , div [ class "field" ]
+                            [ label [] [ text "Repository (owner/name)" ]
+                            , input [ class "input", type_ "text", required True, placeholder "org/site-repo", value model.repo, onInput SetRepo ] []
+                            ]
+                        , div [ class "field" ]
+                            [ label [] [ text "Branch" ]
+                            , input [ class "input", type_ "text", required True, placeholder "main", value model.branch, onInput SetBranch ] []
+                            ]
+                        , div [ class "field" ]
+                            [ label [] [ text "Content Folder" ]
+                            , input [ class "input mono", type_ "text", required True, placeholder "content/posts", value model.contentGlob, onInput SetContentGlob ] []
+                            ]
+                        , div [ class "field" ]
+                            [ label [] [ text "Public Site Base URL" ]
+                            , input [ class "input", type_ "url", required True, placeholder "https://example.com", value model.siteBaseUrl, onInput SetSiteBaseUrl ] []
+                            ]
+                        , div [ class "field" ]
+                            [ label [] [ text "Access Token (optional)" ]
+                            , input [ class "input", type_ "password", placeholder "Optional token for private repos", value model.token, onInput SetToken ] []
+                            ]
+                        ]
             , div [ class "form-actions" ]
                 [ button [ type_ "button", class "btn", onClick ToggleForm ] [ text "Cancel" ]
                 , button [ type_ "submit", class "btn btn-primary", disabled model.saving ]
@@ -378,11 +574,51 @@ viewInputRow isAdmin testingId item =
                 ]
             , Ui.permBadge "read"
             ]
-        , td [] [ Ui.badge "" item.provider ]
         , td []
-            [ div [ class "mono small" ] [ text (item.repo ++ " @ " ++ item.branch) ]
-            , div [ class "muted mono small" ] [ text item.contentGlob ]
+            [ Ui.badge ""
+                (case item.kind of
+                    "instagram_graph" ->
+                        "instagram"
+
+                    "whatsapp_inbound" ->
+                        "whatsapp inbound"
+
+                    "whatsapp_channel" ->
+                        "whatsapp channel"
+
+                    _ ->
+                        item.provider
+                )
             ]
+        , td []
+            (case item.kind of
+                "instagram_graph" ->
+                    [ div [ class "mono small" ]
+                        [ text
+                            (if String.isEmpty item.igUserId then
+                                "Connected Instagram Account"
+
+                             else
+                                "IG " ++ item.igUserId
+                            )
+                        ]
+                    ]
+
+                "whatsapp_inbound" ->
+                    [ div [ class "mono small" ] [ text (String.join ", " item.allowedSenders) ]
+                    , div [ class "muted small" ] [ text "Webhook inbound capture" ]
+                    ]
+
+                "whatsapp_channel" ->
+                    [ div [ class "mono small" ] [ text item.channelId ]
+                    , div [ class "muted mono small" ] [ text item.baseUrl ]
+                    ]
+
+                _ ->
+                    [ div [ class "mono small" ] [ text (item.repo ++ " @ " ++ item.branch) ]
+                    , div [ class "muted mono small" ] [ text item.contentGlob ]
+                    ]
+            )
         , td [ class "small" ] [ text item.siteBaseUrl ]
         , td []
             [ div [ class "row-actions" ]

@@ -55,6 +55,7 @@ fn row_to_json(row: &serde_json::Value) -> serde_json::Value {
         "displayAddress": row_str(row, "display_address"),
         "config": config,
         "hasSecret": has_secret,
+        "tokenExpiresAt": row_opt_str(row, "token_expires_at"),
         "enabled": row_bool(row, "enabled"),
         "status": row_str(row, "status"),
         "createdAt": row_str(row, "created_at"),
@@ -67,6 +68,7 @@ fn default_provider_for(channel: Channel) -> &'static str {
         Channel::Email => "cloudflare_email",
         Channel::WhatsApp => "whatsapp_cloud",
         Channel::WhatsAppChannel => "whatsapp_channel",
+        Channel::Instagram => "instagram_graph",
     }
 }
 
@@ -118,7 +120,7 @@ pub async fn create(
     let Some(channel) = Channel::from_db(body.channel.trim()) else {
         return json_error(
             "invalid_channel",
-            "Channel must be 'email', 'whatsapp', or 'whatsapp_channel'.",
+            "Channel must be 'email', 'whatsapp', 'whatsapp_channel', or 'instagram'.",
             400,
         );
     };
@@ -139,7 +141,11 @@ pub async fn create(
         .unwrap_or_else(|| default_provider_for(channel));
     if !matches!(
         provider,
-        "cloudflare_email" | "cloudflare_api" | "whatsapp_cloud" | "whatsapp_channel"
+        "cloudflare_email"
+            | "cloudflare_api"
+            | "whatsapp_cloud"
+            | "whatsapp_channel"
+            | "instagram_graph"
     ) {
         return json_error("invalid_provider", "Unsupported account provider.", 400);
     }
@@ -181,7 +187,7 @@ pub async fn create(
             }
             email
         }
-        Channel::WhatsApp | Channel::WhatsAppChannel => body
+        Channel::WhatsApp | Channel::WhatsAppChannel | Channel::Instagram => body
             .display_address
             .as_deref()
             .map(str::trim)
@@ -198,18 +204,24 @@ pub async fn create(
             config
                 .get("phoneNumberId")
                 .or_else(|| config.get("channelId"))
+                .or_else(|| config.get("igUserId"))
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
         })
         .map(str::to_string);
-    if matches!(channel, Channel::WhatsApp | Channel::WhatsAppChannel) && external_id.is_none() {
+    if matches!(
+        channel,
+        Channel::WhatsApp | Channel::WhatsAppChannel | Channel::Instagram
+    ) && external_id.is_none()
+    {
         return json_error(
             "invalid_body",
-            if channel == Channel::WhatsApp {
-                "WhatsApp phoneNumberId is required."
-            } else {
-                "WhatsApp Channel ID is required."
+            match channel {
+                Channel::WhatsApp => "WhatsApp phoneNumberId is required.",
+                Channel::WhatsAppChannel => "WhatsApp Channel ID is required.",
+                Channel::Instagram => "Instagram Business User ID (igUserId) is required.",
+                Channel::Email => unreachable!(),
             },
             400,
         );

@@ -95,7 +95,14 @@ pub fn render_deterministic_markdown(digest_name: &str, items: &[(String, Conten
             .or(item.published_at.as_deref())
             .map(|d| format!(" ({d})"))
             .unwrap_or_default();
-        out.push_str(&format!("## [{}]({}){date_label}\n", item.title, item.url));
+        if item.url.trim().is_empty() {
+            out.push_str(&format!("## {}{date_label}\n", item.title));
+        } else {
+            out.push_str(&format!("## [{}]({}){date_label}\n", item.title, item.url));
+        }
+        if let Some(img) = item.media_urls.first().filter(|u| !u.trim().is_empty()) {
+            out.push_str(&format!("\n![{}]({img})\n", item.title));
+        }
         if !item.summary.trim().is_empty() {
             out.push_str(&format!("\n{}\n", item.summary.trim()));
         }
@@ -216,7 +223,7 @@ pub async fn run_digest(
 
     for input_id in &digest.input_ids {
         let row = db
-            .prepare("SELECT name, kind, config_json, secret_encrypted, enabled FROM inputs WHERE id = ?")
+            .prepare("SELECT name, kind, account_id, config_json, secret_encrypted, enabled FROM inputs WHERE id = ?")
             .bind(&[input_id.clone().into()])?
             .first::<serde_json::Value>(None)
             .await?;
@@ -228,13 +235,23 @@ pub async fn run_digest(
         }
         let input_name = row_str(&row, "name");
         let kind = row_str(&row, "kind");
+        let account_id = row_opt_str(&row, "account_id");
         let config_json = row_str(&row, "config_json");
         let secret = match row_opt_str(&row, "secret_encrypted") {
             Some(enc) => Some(decrypt_secret(env, &enc).await?),
             None => None,
         };
 
-        let raw_items = fetch_input_items(&kind, &config_json, secret.as_deref()).await?;
+        let raw_items = fetch_input_items(
+            env,
+            db,
+            input_id,
+            &kind,
+            account_id.as_deref(),
+            &config_json,
+            secret.as_deref(),
+        )
+        .await?;
         let filtered = filter_items(
             raw_items,
             &digest.window_mode,
@@ -503,6 +520,7 @@ mod tests {
                     event_date: None,
                     summary: "Initial launch.".to_string(),
                     tags: vec![],
+                    media_urls: vec![],
                 },
             )],
         );

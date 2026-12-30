@@ -266,6 +266,7 @@ pub fn parse_hugo_document(raw: &str, rel_path: &str, site_base_url: &str) -> Op
         event_date,
         summary,
         tags: fm.tags,
+        media_urls: Vec::new(),
     })
 }
 
@@ -606,6 +607,7 @@ Join us downtown for talks and coffee.
                 event_date: None,
                 summary: "".to_string(),
                 tags: vec![],
+                media_urls: vec![],
             },
             ContentItem {
                 item_key: "new".to_string(),
@@ -615,6 +617,7 @@ Join us downtown for talks and coffee.
                 event_date: None,
                 summary: "".to_string(),
                 tags: vec![],
+                media_urls: vec![],
             },
             ContentItem {
                 item_key: "event-soon".to_string(),
@@ -624,6 +627,7 @@ Join us downtown for talks and coffee.
                 event_date: Some("2026-10-20".to_string()),
                 summary: "".to_string(),
                 tags: vec![],
+                media_urls: vec![],
             },
             ContentItem {
                 item_key: "event-far".to_string(),
@@ -633,6 +637,7 @@ Join us downtown for talks and coffee.
                 event_date: Some("2026-12-01".to_string()),
                 summary: "".to_string(),
                 tags: vec![],
+                media_urls: vec![],
             },
         ];
 

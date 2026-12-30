@@ -28,6 +28,7 @@ module Api exposing
     , logout
     , publishIssue
     , setOutputAccounts
+    , startInstagramOAuth
     , testInput
     , testSendIssue
     , updateAccountName
@@ -55,6 +56,7 @@ import Types
         , DigestRule
         , InputSource
         , Issue
+        , IssueVariant
         , ListBranding
         , Org
         , OrgBilling
@@ -239,12 +241,9 @@ getInputs orgId toMsg =
 createInput :
     { orgId : String
     , name : String
-    , provider : String
-    , baseUrl : String
-    , repo : String
-    , branch : String
-    , contentGlob : String
-    , siteBaseUrl : String
+    , kind : String
+    , accountId : Maybe String
+    , config : E.Value
     , token : String
     }
     -> (Result Http.Error InputSource -> msg)
@@ -254,17 +253,20 @@ createInput payload toMsg =
         fields =
             [ ( "orgId", E.string payload.orgId )
             , ( "name", E.string payload.name )
-            , ( "config"
-              , E.object
-                    [ ( "provider", E.string payload.provider )
-                    , ( "apiBase", E.string payload.baseUrl )
-                    , ( "repo", E.string payload.repo )
-                    , ( "branch", E.string payload.branch )
-                    , ( "contentPaths", E.list E.string [ payload.contentGlob ] )
-                    , ( "siteBaseUrl", E.string payload.siteBaseUrl )
-                    ]
-              )
+            , ( "kind", E.string payload.kind )
+            , ( "config", payload.config )
             ]
+                ++ (case payload.accountId of
+                        Just aid ->
+                            if String.isEmpty (String.trim aid) then
+                                []
+
+                            else
+                                [ ( "accountId", E.string (String.trim aid) ) ]
+
+                        Nothing ->
+                            []
+                   )
                 ++ (if String.isEmpty (String.trim payload.token) then
                         []
 
@@ -358,10 +360,42 @@ getIssues orgId toMsg =
     getJson ("/api/issues" ++ orgQuery orgId) (listOrWrapped "issues" Types.issueDecoder) toMsg
 
 
+encodeVariant : IssueVariant -> E.Value
+encodeVariant v =
+    E.object
+        ([ ( "channel", E.string v.channel )
+         , ( "subject", E.string v.subject )
+         , ( "bodyMarkdown", E.string v.bodyMarkdown )
+         , ( "bodyText", E.string v.bodyText )
+         , ( "templateParams", E.list E.string v.templateParams )
+         , ( "mediaUrls", E.list E.string v.mediaUrls )
+         ]
+            ++ (if String.isEmpty (String.trim v.templateName) then
+                    []
+
+                else
+                    [ ( "templateName", E.string (String.trim v.templateName) ) ]
+               )
+            ++ (if String.isEmpty (String.trim v.templateLang) then
+                    []
+
+                else
+                    [ ( "templateLang", E.string (String.trim v.templateLang) ) ]
+               )
+            ++ (if String.isEmpty (String.trim v.buttonUrlParam) then
+                    []
+
+                else
+                    [ ( "buttonUrlParam", E.string (String.trim v.buttonUrlParam) ) ]
+               )
+        )
+
+
 createIssue :
     { subject : String
     , bodyMarkdown : String
     , outputIds : List String
+    , variants : List IssueVariant
     }
     -> (Result Http.Error Issue -> msg)
     -> Cmd msg
@@ -375,6 +409,7 @@ createIssue payload toMsg =
                     [ ( "subject", E.string payload.subject )
                     , ( "bodyMarkdown", E.string payload.bodyMarkdown )
                     , ( "outputIds", E.list E.string payload.outputIds )
+                    , ( "variants", E.list encodeVariant payload.variants )
                     ]
                 )
         , decoder = Types.issueDecoder
@@ -388,6 +423,7 @@ updateIssue :
         { subject : String
         , bodyMarkdown : String
         , outputIds : List String
+        , variants : List IssueVariant
         }
     -> (Result Http.Error Issue -> msg)
     -> Cmd msg
@@ -401,6 +437,7 @@ updateIssue id payload toMsg =
                     [ ( "subject", E.string payload.subject )
                     , ( "bodyMarkdown", E.string payload.bodyMarkdown )
                     , ( "outputIds", E.list E.string payload.outputIds )
+                    , ( "variants", E.list encodeVariant payload.variants )
                     ]
                 )
         , decoder = Types.issueDecoder
@@ -578,6 +615,11 @@ getAccounts orgId toMsg =
     getJson ("/api/accounts" ++ orgQuery orgId) (listOrWrapped "accounts" Types.senderAccountDecoder) toMsg
 
 
+startInstagramOAuth : String -> (Result Http.Error Types.InstagramOAuthStart -> msg) -> Cmd msg
+startInstagramOAuth orgId toMsg =
+    getJson ("/api/instagram/oauth/start" ++ orgQuery orgId) Types.instagramOAuthStartDecoder toMsg
+
+
 createAccount :
     { orgId : String
     , name : String
@@ -614,6 +656,7 @@ createAccount payload toMsg =
                             , ( "templateName", E.string payload.templateName )
                             , ( "templateLang", E.string "en" )
                             , ( "apiBase", E.string payload.apiBase )
+                            , ( "igUserId", E.string payload.externalId )
                             ]
                       )
                     ]

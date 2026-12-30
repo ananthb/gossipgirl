@@ -10,7 +10,9 @@ use crate::db::{
 };
 use crate::helpers::{generate_id, json_error, json_response, now_iso};
 use crate::inputs::fetch_input_items;
-use crate::types::HugoGitConfig;
+use crate::types::{
+    HugoGitConfig, InstagramGraphConfig, WhatsAppChannelInputConfig, WhatsAppInboundConfig,
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,11 +22,46 @@ struct InputWriteBody {
     name: String,
     #[serde(default = "default_kind")]
     kind: String,
-    config: HugoGitConfig,
+    #[serde(default)]
+    account_id: Option<String>,
+    #[serde(default)]
+    config: serde_json::Value,
     #[serde(default)]
     secret: Option<String>,
     #[serde(default = "default_true")]
     enabled: bool,
+}
+
+fn validate_and_serialize_config(
+    kind: &str,
+    raw: &serde_json::Value,
+) -> std::result::Result<String, String> {
+    match kind {
+        "hugo_git" => {
+            let cfg: HugoGitConfig = serde_json::from_value(raw.clone())
+                .map_err(|e| format!("Invalid Hugo Git config: {e}"))?;
+            serde_json::to_string(&cfg).map_err(|e| e.to_string())
+        }
+        "instagram_graph" => {
+            let cfg: InstagramGraphConfig = serde_json::from_value(raw.clone())
+                .map_err(|e| format!("Invalid Instagram config: {e}"))?;
+            serde_json::to_string(&cfg).map_err(|e| e.to_string())
+        }
+        "whatsapp_inbound" => {
+            let cfg: WhatsAppInboundConfig = serde_json::from_value(raw.clone())
+                .map_err(|e| format!("Invalid WhatsApp inbound config: {e}"))?;
+            serde_json::to_string(&cfg).map_err(|e| e.to_string())
+        }
+        "whatsapp_channel" => {
+            let cfg: WhatsAppChannelInputConfig = serde_json::from_value(raw.clone())
+                .map_err(|e| format!("Invalid WhatsApp channel config: {e}"))?;
+            serde_json::to_string(&cfg).map_err(|e| e.to_string())
+        }
+        _ => Err(
+            "Kind must be 'hugo_git', 'instagram_graph', 'whatsapp_inbound', or 'whatsapp_channel'."
+                .to_string(),
+        ),
+    }
 }
 
 fn default_kind() -> String {
@@ -44,6 +81,7 @@ fn row_to_json(row: &serde_json::Value) -> serde_json::Value {
         "orgId": row_str(row, "org_id"),
         "name": row_str(row, "name"),
         "kind": row_str(row, "kind"),
+        "accountId": row_opt_str(row, "account_id"),
         "config": config,
         "hasSecret": has_secret,
         "enabled": row_bool(row, "enabled"),
@@ -93,14 +131,32 @@ pub async fn create(
     if body.name.trim().is_empty() {
         return json_error("invalid_body", "Feed name is required.", 400);
     }
-    if body.kind != "hugo_git" {
-        return json_error("invalid_kind", "Only Hugo feeds are supported.", 400);
+    let config_json = match validate_and_serialize_config(body.kind.trim(), &body.config) {
+        Ok(s) => s,
+        Err(msg) => return json_error("invalid_config", &msg, 400),
+    };
+    let account_id = body
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(aid) = account_id {
+        let acct = db
+            .prepare("SELECT org_id FROM accounts WHERE id = ?")
+            .bind(&[aid.into()])?
+            .first::<serde_json::Value>(None)
+            .await?;
+        if acct.as_ref().map(|r| row_str(r, "org_id")).as_deref() != Some(org_id.as_str()) {
+            return json_error(
+                "invalid_account",
+                "Linked account not found in this org.",
+                400,
+            );
+        }
     }
 
     let id = generate_id();
     let now = now_iso();
-    let config_json = serde_json::to_string(&body.config)
-        .map_err(|e| Error::from(format!("serialize config: {e}")))?;
     let secret_encrypted = match body
         .secret
         .as_deref()
@@ -112,14 +168,15 @@ pub async fn create(
     };
 
     db.prepare(
-        "INSERT INTO inputs (id, org_id, name, kind, config_json, secret_encrypted, enabled, last_checked_at, last_status, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
+        "INSERT INTO inputs (id, org_id, name, kind, account_id, config_json, secret_encrypted, enabled, last_checked_at, last_status, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
     )
     .bind(&[
         id.clone().into(),
         org_id.as_str().into(),
         body.name.trim().into(),
-        body.kind.into(),
+        body.kind.trim().into(),
+        js_opt_str(account_id),
         config_json.into(),
         js_opt_str(secret_encrypted.as_deref()),
         js_bool(body.enabled),
@@ -166,21 +223,43 @@ pub async fn update(
         return json_error("invalid_body", "Feed name is required.", 400);
     }
 
+    let config_json = match validate_and_serialize_config(body.kind.trim(), &body.config) {
+        Ok(s) => s,
+        Err(msg) => return json_error("invalid_config", &msg, 400),
+    };
+    let account_id = body
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(aid) = account_id {
+        let acct = db
+            .prepare("SELECT org_id FROM accounts WHERE id = ?")
+            .bind(&[aid.into()])?
+            .first::<serde_json::Value>(None)
+            .await?;
+        if acct.as_ref().map(|r| row_str(r, "org_id")).as_deref() != Some(org_id.as_str()) {
+            return json_error(
+                "invalid_account",
+                "Linked account not found in this org.",
+                400,
+            );
+        }
+    }
     let secret_encrypted = match body.secret.as_deref().map(str::trim) {
         Some(raw) if !raw.is_empty() => Some(encrypt_secret(env, raw).await?),
         Some(_) => None,
         None => row_opt_str(&existing, "secret_encrypted"),
     };
-    let config_json = serde_json::to_string(&body.config)
-        .map_err(|e| Error::from(format!("serialize config: {e}")))?;
     let now = now_iso();
 
     db.prepare(
-        "UPDATE inputs SET name = ?, kind = ?, config_json = ?, secret_encrypted = ?, enabled = ?, updated_at = ? WHERE id = ?",
+        "UPDATE inputs SET name = ?, kind = ?, account_id = ?, config_json = ?, secret_encrypted = ?, enabled = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&[
         body.name.trim().into(),
-        body.kind.into(),
+        body.kind.trim().into(),
+        js_opt_str(account_id),
         config_json.into(),
         js_opt_str(secret_encrypted.as_deref()),
         js_bool(body.enabled),
@@ -237,6 +316,7 @@ pub async fn test_input(
     }
 
     let kind = row_str(&row, "kind");
+    let account_id = row_opt_str(&row, "account_id");
     let config_json = row_str(&row, "config_json");
     let secret = match row_opt_str(&row, "secret_encrypted") {
         Some(enc) => Some(decrypt_secret(env, &enc).await?),
@@ -244,7 +324,17 @@ pub async fn test_input(
     };
 
     let now = now_iso();
-    match fetch_input_items(&kind, &config_json, secret.as_deref()).await {
+    match fetch_input_items(
+        env,
+        db,
+        id,
+        &kind,
+        account_id.as_deref(),
+        &config_json,
+        secret.as_deref(),
+    )
+    .await
+    {
         Ok(items) => {
             let status_msg = format!("ok: {} items", items.len());
             db.prepare("UPDATE inputs SET last_checked_at = ?, last_status = ?, updated_at = ? WHERE id = ?")
