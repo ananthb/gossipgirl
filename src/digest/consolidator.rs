@@ -157,8 +157,13 @@ async fn draft_with_ai(
                 .as_deref()
                 .or(it.published_at.as_deref())
                 .unwrap_or("undated");
+            let tags_line = if it.tags.is_empty() {
+                String::new()
+            } else {
+                format!("\n  Tags: {}", it.tags.join(", "))
+            };
             format!(
-                "- Source: {src}\n  Title: {}\n  Date: {date}\n  URL: {}\n  Summary: {}",
+                "- Source: {src}\n  Title: {}\n  Date: {date}\n  URL: {}{tags_line}\n  Summary: {}",
                 it.title, it.url, it.summary
             )
         })
@@ -260,20 +265,21 @@ pub async fn run_digest(
             now_ymd,
         );
 
+        if filtered.is_empty() {
+            continue;
+        }
+
+        let sent_rows = db
+            .prepare("SELECT item_key FROM digest_sent_items WHERE digest_id = ? AND input_id = ?")
+            .bind(&[digest.id.clone().into(), input_id.clone().into()])?
+            .all()
+            .await?
+            .results::<serde_json::Value>()?;
+        let sent_keys: std::collections::HashSet<String> =
+            sent_rows.iter().map(|r| row_str(r, "item_key")).collect();
+
         for item in filtered {
-            let already_sent = db
-                .prepare(
-                    "SELECT 1 FROM digest_sent_items WHERE digest_id = ? AND input_id = ? AND item_key = ?",
-                )
-                .bind(&[
-                    digest.id.clone().into(),
-                    input_id.clone().into(),
-                    item.item_key.clone().into(),
-                ])?
-                .first::<serde_json::Value>(None)
-                .await?
-                .is_some();
-            if !already_sent {
+            if !sent_keys.contains(&item.item_key) {
                 collected.push((input_id.clone(), input_name.clone(), item));
             }
         }
@@ -468,7 +474,7 @@ pub async fn run_digest(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn record_digest_run(
+pub async fn record_digest_run(
     db: &D1Database,
     digest_id: &str,
     status: &str,

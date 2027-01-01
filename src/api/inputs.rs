@@ -40,6 +40,7 @@ fn validate_and_serialize_config(
         "hugo_git" => {
             let cfg: HugoGitConfig = serde_json::from_value(raw.clone())
                 .map_err(|e| format!("Invalid Hugo Git config: {e}"))?;
+            crate::inputs::hugo_git::validate_config(&cfg)?;
             serde_json::to_string(&cfg).map_err(|e| e.to_string())
         }
         "instagram_graph" => {

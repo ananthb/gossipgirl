@@ -28,7 +28,7 @@ pub async fn fetch_input_items(
         "hugo_git" => {
             let cfg: HugoGitConfig = serde_json::from_str(config_json)
                 .map_err(|e| Error::from(format!("Invalid hugo_git config: {e}")))?;
-            hugo_git::fetch_items(&cfg, secret).await
+            hugo_git::fetch_items(db, input_id, &cfg, secret).await
         }
         "instagram_graph" => {
             let cfg: InstagramGraphConfig = serde_json::from_str(config_json)
