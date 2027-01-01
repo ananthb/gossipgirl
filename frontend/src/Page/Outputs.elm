@@ -19,6 +19,7 @@ import Ui
 
 type ActivePanel
     = PanelNone
+    | PanelEdit String
     | PanelSubscribers String
     | PanelChannels String
     | PanelBranding String
@@ -44,6 +45,15 @@ type alias Model =
     , fromEmail : String
     , optin : String
     , saving : Bool
+    , editName : String
+    , editSlug : String
+    , editDescription : String
+    , editFromName : String
+    , editFromEmail : String
+    , editReplyTo : String
+    , editDoubleOptin : Bool
+    , editPublicSignup : Bool
+    , savingEdit : Bool
     , editBrandName : String
     , editLogoUrl : String
     , editAccentColor : String
@@ -95,6 +105,17 @@ type Msg
     | SetOptin String
     | SubmitCreate
     | CreatedOutput (Result Http.Error OutputChannel)
+    | ToggleEdit OutputChannel
+    | SetEditName String
+    | SetEditSlug String
+    | SetEditDescription String
+    | SetEditFromName String
+    | SetEditFromEmail String
+    | SetEditReplyTo String
+    | SetEditDoubleOptin Bool
+    | SetEditPublicSignup Bool
+    | SaveEdit String
+    | SavedEdit (Result Http.Error OutputChannel)
     | DeleteOutput String
     | DeletedOutput String (Result Http.Error ())
     | ToggleSubscribers String
@@ -156,6 +177,15 @@ init =
     , fromEmail = "hello@example.com"
     , optin = "double"
     , saving = False
+    , editName = ""
+    , editSlug = ""
+    , editDescription = ""
+    , editFromName = ""
+    , editFromEmail = ""
+    , editReplyTo = ""
+    , editDoubleOptin = True
+    , editPublicSignup = True
+    , savingEdit = False
     , editBrandName = ""
     , editLogoUrl = ""
     , editAccentColor = ""
@@ -370,6 +400,91 @@ update msg model =
             , Cmd.none
             )
 
+        ToggleEdit output ->
+            if model.activePanel == PanelEdit output.id then
+                ( { model | activePanel = PanelNone }, Cmd.none )
+
+            else
+                ( { model
+                    | activePanel = PanelEdit output.id
+                    , editName = output.name
+                    , editSlug = output.slug
+                    , editDescription = output.description
+                    , editFromName = output.fromName
+                    , editFromEmail = output.fromEmail
+                    , editReplyTo = Maybe.withDefault "" output.replyTo
+                    , editDoubleOptin = output.optin == "double"
+                    , editPublicSignup = output.publicSignup
+                    , feedback = Nothing
+                  }
+                , Cmd.none
+                )
+
+        SetEditName v ->
+            ( { model | editName = v }, Cmd.none )
+
+        SetEditSlug v ->
+            ( { model | editSlug = v }, Cmd.none )
+
+        SetEditDescription v ->
+            ( { model | editDescription = v }, Cmd.none )
+
+        SetEditFromName v ->
+            ( { model | editFromName = v }, Cmd.none )
+
+        SetEditFromEmail v ->
+            ( { model | editFromEmail = v }, Cmd.none )
+
+        SetEditReplyTo v ->
+            ( { model | editReplyTo = v }, Cmd.none )
+
+        SetEditDoubleOptin v ->
+            ( { model | editDoubleOptin = v }, Cmd.none )
+
+        SetEditPublicSignup v ->
+            ( { model | editPublicSignup = v }, Cmd.none )
+
+        SaveEdit id ->
+            ( { model | savingEdit = True, feedback = Nothing }
+            , Api.updateOutput id
+                { name = String.trim model.editName
+                , slug = String.trim model.editSlug
+                , description = String.trim model.editDescription
+                , fromName = String.trim model.editFromName
+                , fromEmail = String.trim model.editFromEmail
+                , replyTo = String.trim model.editReplyTo
+                , doubleOptin = model.editDoubleOptin
+                , publicSignup = model.editPublicSignup
+                }
+                SavedEdit
+            )
+
+        SavedEdit (Ok updated) ->
+            let
+                replaceOut o =
+                    if o.id == updated.id then
+                        updated
+
+                    else
+                        o
+            in
+            ( { model
+                | outputs = RemoteData.map (List.map replaceOut) model.outputs
+                , savingEdit = False
+                , activePanel = PanelNone
+                , feedback = Just ( "alert-ok", "Updated subscriber list \"" ++ updated.name ++ "\"." )
+              }
+            , Cmd.none
+            )
+
+        SavedEdit (Err err) ->
+            ( { model
+                | savingEdit = False
+                , feedback = Just ( "alert-bad", Api.httpErrorToString err )
+              }
+            , Cmd.none
+            )
+
         DeleteOutput id ->
             ( { model | feedback = Nothing }
             , Api.deleteOutput id (DeletedOutput id)
@@ -379,6 +494,13 @@ update msg model =
             let
                 nextPanel =
                     case model.activePanel of
+                        PanelEdit pid ->
+                            if pid == id then
+                                PanelNone
+
+                            else
+                                model.activePanel
+
                         PanelSubscribers pid ->
                             if pid == id then
                                 PanelNone
@@ -799,7 +921,7 @@ view : String -> Bootstrap -> Model -> Html Msg
 view origin bootstrap model =
     let
         isAdmin =
-            bootstrap.user |> Maybe.map .isAdmin |> Maybe.withDefault False
+            List.member model.orgId bootstrap.permissions.orgAdminIds
 
         allAccounts =
             RemoteData.withDefault [] model.accounts
@@ -958,6 +1080,9 @@ viewOutputsTable origin isAdmin bootstrap allAccounts model =
 viewOutputRows : String -> Bool -> Bootstrap -> List SenderAccount -> Model -> OutputChannel -> List (Html Msg)
 viewOutputRows origin isAdmin bootstrap allAccounts model item =
     let
+        isEditOpen =
+            model.activePanel == PanelEdit item.id
+
         isSubsOpen =
             model.activePanel == PanelSubscribers item.id
 
@@ -1045,6 +1170,12 @@ viewOutputRows origin isAdmin bootstrap allAccounts model item =
         , td []
             [ div [ class "row-actions" ]
                 [ if isAdmin then
+                    button [ type_ "button", class (btnClass isEditOpen), stopClick (ToggleEdit item) ]
+                        [ text "Edit" ]
+
+                  else
+                    text ""
+                , if isAdmin then
                     button [ type_ "button", class (btnClass isChannelsOpen), stopClick (ToggleChannels item.id) ]
                         [ text "Channels" ]
 
@@ -1066,7 +1197,10 @@ viewOutputRows origin isAdmin bootstrap allAccounts model item =
                 ]
             ]
         ]
-        :: (if canManageSubs && isSubsOpen then
+        :: (if isAdmin && isEditOpen then
+                [ viewEditDetailRow item model ]
+
+            else if canManageSubs && isSubsOpen then
                 [ viewSubscribersDetailRow isAdmin bootstrap.whatsappEnabled item model ]
 
             else if isAdmin && isChannelsOpen then
@@ -1081,6 +1215,75 @@ viewOutputRows origin isAdmin bootstrap allAccounts model item =
             else
                 []
            )
+
+
+viewEditDetailRow : OutputChannel -> Model -> Html Msg
+viewEditDetailRow item model =
+    tr [ class "detail-row" ]
+        [ td [ colspan 5 ]
+            [ div [ class "detail-panel", stopClick NoOp ]
+                [ div [ class "detail-panel-header" ]
+                    [ div []
+                        [ h3 [] [ text ("Edit List · " ++ item.name) ]
+                        , p [ class "muted small" ] [ text "Update list settings, sender metadata, and signup behavior." ]
+                        ]
+                    , button [ type_ "button", class "detail-panel-close", title "Close", onClick ClosePanel ] [ text "×" ]
+                    ]
+                , form [ onSubmit (SaveEdit item.id) ]
+                    [ div [ class "form-grid" ]
+                        [ div [ class "field" ]
+                            [ label [] [ text "List Name" ]
+                            , input [ class "input", type_ "text", required True, value model.editName, onInput SetEditName ] []
+                            ]
+                        , div [ class "field" ]
+                            [ label [] [ text "Slug" ]
+                            , input [ class "input mono", type_ "text", placeholder "weekly-news", value model.editSlug, onInput SetEditSlug ] []
+                            ]
+                        , div [ class "field field-full" ]
+                            [ label [] [ text "Description" ]
+                            , input [ class "input", type_ "text", placeholder "Weekly news and events", value model.editDescription, onInput SetEditDescription ] []
+                            ]
+                        , div [ class "field" ]
+                            [ label [] [ text "From Name" ]
+                            , input [ class "input", type_ "text", placeholder "Editorial Team", value model.editFromName, onInput SetEditFromName ] []
+                            ]
+                        , div [ class "field" ]
+                            [ label [] [ text "From Email" ]
+                            , input [ class "input", type_ "email", required True, placeholder "hello@example.com", value model.editFromEmail, onInput SetEditFromEmail ] []
+                            ]
+                        , div [ class "field" ]
+                            [ label [] [ text "Reply-To Email (optional)" ]
+                            , input [ class "input", type_ "email", placeholder "replies@example.com", value model.editReplyTo, onInput SetEditReplyTo ] []
+                            ]
+                        , div [ class "field field-full" ]
+                            [ div [ class "check-group" ]
+                                [ label [ class "check-label" ]
+                                    [ input [ type_ "checkbox", checked model.editDoubleOptin, onCheck SetEditDoubleOptin ] []
+                                    , span [] [ text "Require double opt-in confirmation" ]
+                                    ]
+                                , label [ class "check-label" ]
+                                    [ input [ type_ "checkbox", checked model.editPublicSignup, onCheck SetEditPublicSignup ] []
+                                    , span [] [ text "Allow public signup form" ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    , div [ class "form-actions" ]
+                        [ button [ type_ "button", class "btn btn-sm", onClick ClosePanel ] [ text "Cancel" ]
+                        , button [ type_ "submit", class "btn btn-sm btn-primary", disabled model.savingEdit ]
+                            [ text
+                                (if model.savingEdit then
+                                    "Saving…"
+
+                                 else
+                                    "Save Changes"
+                                )
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
 
 
 viewSubscribersDetailRow : Bool -> Bool -> OutputChannel -> Model -> Html Msg

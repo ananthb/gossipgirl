@@ -5,7 +5,7 @@ module Page.Account exposing (Model, Msg(..), OutMsg(..), init, update, view)
 
 import Api
 import Html exposing (Html, a, button, div, form, h2, h3, input, label, option, p, select, span, table, tbody, td, text, th, thead, tr)
-import Html.Attributes exposing (class, disabled, href, placeholder, required, selected, type_, value)
+import Html.Attributes exposing (class, colspan, disabled, href, placeholder, required, selected, type_, value)
 import Html.Events exposing (onClick, onInput, onSubmit)
 import Http
 import RemoteData exposing (WebData)
@@ -18,6 +18,10 @@ type alias Model =
     , newOrgName : String
     , newOrgCurrency : String
     , savingOrg : Bool
+    , editingOrgId : Maybe String
+    , editOrgName : String
+    , editOrgCurrency : String
+    , savingEditOrg : Bool
     , billingOrgId : Maybe String
     , billing : WebData OrgBilling
     , orderCredits : Int
@@ -32,6 +36,12 @@ type Msg
     | SetNewOrgCurrency String
     | SubmitCreateOrg
     | CreatedOrg (Result Http.Error Org)
+    | StartEditOrg Org
+    | SetEditOrgName String
+    | SetEditOrgCurrency String
+    | CancelEditOrg
+    | SubmitEditOrg String
+    | UpdatedOrg (Result Http.Error ())
     | SelectBillingOrg String
     | GotBilling (Result Http.Error OrgBilling)
     | SetOrderCredits String
@@ -53,6 +63,10 @@ init =
     , newOrgName = ""
     , newOrgCurrency = "USD"
     , savingOrg = False
+    , editingOrgId = Nothing
+    , editOrgName = ""
+    , editOrgCurrency = "USD"
+    , savingEditOrg = False
     , billingOrgId = Nothing
     , billing = RemoteData.NotAsked
     , orderCredits = 1000
@@ -92,6 +106,61 @@ update msg model =
 
         CreatedOrg (Err err) ->
             ( { model | savingOrg = False, feedback = Just ( "alert-bad", Api.httpErrorToString err ) }
+            , Cmd.none
+            , NoOut
+            )
+
+        StartEditOrg org ->
+            if model.editingOrgId == Just org.id then
+                ( { model | editingOrgId = Nothing, editOrgName = "", editOrgCurrency = "USD" }, Cmd.none, NoOut )
+
+            else
+                ( { model
+                    | editingOrgId = Just org.id
+                    , editOrgName = org.name
+                    , editOrgCurrency = org.currency
+                    , feedback = Nothing
+                  }
+                , Cmd.none
+                , NoOut
+                )
+
+        SetEditOrgName v ->
+            ( { model | editOrgName = v }, Cmd.none, NoOut )
+
+        SetEditOrgCurrency v ->
+            ( { model | editOrgCurrency = v }, Cmd.none, NoOut )
+
+        CancelEditOrg ->
+            ( { model | editingOrgId = Nothing, editOrgName = "", editOrgCurrency = "USD" }, Cmd.none, NoOut )
+
+        SubmitEditOrg orgId ->
+            let
+                trimmed =
+                    String.trim model.editOrgName
+            in
+            if String.isEmpty trimmed then
+                ( { model | feedback = Just ( "alert-bad", "Org name cannot be empty." ) }, Cmd.none, NoOut )
+
+            else
+                ( { model | savingEditOrg = True, feedback = Nothing }
+                , Api.updateOrg orgId { name = trimmed, currency = model.editOrgCurrency } UpdatedOrg
+                , NoOut
+                )
+
+        UpdatedOrg (Ok ()) ->
+            ( { model
+                | savingEditOrg = False
+                , editingOrgId = Nothing
+                , editOrgName = ""
+                , feedback = Just ( "alert-ok", "Org settings updated." )
+              }
+            , Cmd.none
+            , RefreshBootstrap
+            )
+
+        UpdatedOrg (Err err) ->
+            ( { model | savingEditOrg = False, feedback = Just ( "alert-bad", Api.httpErrorToString err ) }
             , Cmd.none
             , NoOut
             )
@@ -246,25 +315,28 @@ viewOrgsCard orgs activeOrgId model =
                             , th [] [ text "Actions" ]
                             ]
                         ]
-                    , tbody [] (List.map (viewOrgRow activeOrgId model) orgs)
+                    , tbody [] (List.concatMap (viewOrgRows activeOrgId model) orgs)
                     ]
                 ]
         ]
 
 
-viewOrgRow : String -> Model -> Org -> Html Msg
-viewOrgRow activeOrgId model org =
+viewOrgRows : String -> Model -> Org -> List (Html Msg)
+viewOrgRows activeOrgId model org =
     let
         isActive =
             activeOrgId == org.id
 
         isBillingOpen =
             model.billingOrgId == Just org.id
+
+        isEditing =
+            model.editingOrgId == Just org.id
     in
     tr []
         [ td []
             [ div [] [ text org.name ]
-            , span [ class "mono small muted" ] [ text org.slug ]
+            , span [ class "mono small muted" ] [ text (org.slug ++ " · " ++ org.currency) ]
             ]
         , td []
             [ div [ class "row-actions" ]
@@ -304,6 +376,19 @@ viewOrgRow activeOrgId model org =
                         , onClick (FocusOrg org.id)
                         ]
                         [ text "Switch" ]
+                , if org.canAdmin then
+                    button [ type_ "button", class "btn btn-sm", onClick (StartEditOrg org) ]
+                        [ text
+                            (if isEditing then
+                                "Close"
+
+                             else
+                                "Edit"
+                            )
+                        ]
+
+                  else
+                    text ""
                 , if org.canBilling then
                     button [ type_ "button", class "btn btn-sm", onClick (SelectBillingOrg org.id) ]
                         [ text
@@ -320,6 +405,45 @@ viewOrgRow activeOrgId model org =
                 ]
             ]
         ]
+        :: (if org.canAdmin && isEditing then
+                [ tr [ class "detail-row" ]
+                    [ td [ colspan 4 ]
+                        [ div [ class "detail-panel" ]
+                            [ form [ onSubmit (SubmitEditOrg org.id) ]
+                                [ div [ class "form-grid" ]
+                                    [ div [ class "field" ]
+                                        [ label [] [ text "Org Name" ]
+                                        , input [ class "input", type_ "text", required True, value model.editOrgName, onInput SetEditOrgName ] []
+                                        ]
+                                    , div [ class "field" ]
+                                        [ label [] [ text "Billing Currency" ]
+                                        , select [ class "select", onInput SetEditOrgCurrency ]
+                                            [ option [ value "USD", selected (model.editOrgCurrency == "USD") ] [ text "USD ($1 per 1,000 credits)" ]
+                                            , option [ value "INR", selected (model.editOrgCurrency == "INR") ] [ text "INR (₹100 per 1,000 credits)" ]
+                                            ]
+                                        ]
+                                    ]
+                                , div [ class "form-actions" ]
+                                    [ button [ type_ "button", class "btn btn-sm", onClick CancelEditOrg ] [ text "Cancel" ]
+                                    , button [ type_ "submit", class "btn btn-sm btn-primary", disabled model.savingEditOrg ]
+                                        [ text
+                                            (if model.savingEditOrg then
+                                                "Saving…"
+
+                                             else
+                                                "Save"
+                                            )
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+
+            else
+                []
+           )
 
 
 viewBillingCard : Model -> Html Msg

@@ -4,6 +4,8 @@ module Page.Issues exposing (Model, Msg, init, load, update, view)
 -}
 
 import Api
+import File exposing (File)
+import File.Select
 import Html exposing (Html, button, div, form, h2, input, label, p, span, table, tbody, td, text, textarea, th, thead, tr)
 import Html.Attributes exposing (checked, class, disabled, placeholder, required, title, type_, value)
 import Html.Events exposing (onCheck, onClick, onInput, onSubmit)
@@ -11,7 +13,7 @@ import Http
 import Page.Content
 import RemoteData exposing (WebData)
 import Route
-import Types exposing (Bootstrap, Issue, IssueVariant, OutputChannel)
+import Types exposing (Bootstrap, Issue, IssueVariant, OutputChannel, UploadedMedia)
 import Ui
 
 
@@ -30,6 +32,7 @@ type alias Model =
     , igMediaUrls : String
     , testEmail : String
     , saving : Bool
+    , uploadingImage : Bool
     , busyIssueId : Maybe String
     , feedback : Maybe ( String, String )
     }
@@ -50,6 +53,9 @@ type Msg
     | SetIgCaption String
     | SetIgMediaUrls String
     | SetTestEmail String
+    | PickImage String
+    | ImageSelected String File
+    | UploadedImage String (Result Http.Error UploadedMedia)
     | SubmitForm
     | SavedIssue (Result Http.Error Issue)
     | DeleteIssue String
@@ -77,6 +83,7 @@ init =
     , igMediaUrls = ""
     , testEmail = ""
     , saving = False
+    , uploadingImage = False
     , busyIssueId = Nothing
     , feedback = Nothing
     }
@@ -140,7 +147,14 @@ update msg model =
                 , waTemplateLang =
                     waVar
                         |> Maybe.map .templateLang
-                        |> Maybe.andThen (\s -> if String.isEmpty s then Nothing else Just s)
+                        |> Maybe.andThen
+                            (\s ->
+                                if String.isEmpty s then
+                                    Nothing
+
+                                else
+                                    Just s
+                            )
                         |> Maybe.withDefault "en"
                 , igCaption = igVar |> Maybe.map .bodyText |> Maybe.withDefault ""
                 , igMediaUrls = igVar |> Maybe.map (.mediaUrls >> String.join "\n") |> Maybe.withDefault ""
@@ -178,6 +192,54 @@ update msg model =
 
         SetTestEmail v ->
             ( { model | testEmail = v }, Cmd.none )
+
+        PickImage origin ->
+            ( model
+            , File.Select.file [ "image/png", "image/jpeg", "image/webp", "image/gif" ] (ImageSelected origin)
+            )
+
+        ImageSelected origin file ->
+            ( { model | uploadingImage = True, feedback = Nothing }
+            , Api.uploadMedia file (UploadedImage origin)
+            )
+
+        UploadedImage origin (Ok media) ->
+            let
+                trimmedOrigin =
+                    String.trim origin
+
+                baseOrigin =
+                    if String.endsWith "/" trimmedOrigin then
+                        String.dropRight 1 trimmedOrigin
+
+                    else
+                        trimmedOrigin
+
+                imgUrl =
+                    if String.isEmpty baseOrigin then
+                        "/media/" ++ media.key
+
+                    else
+                        baseOrigin ++ "/media/" ++ media.key
+
+                snippet =
+                    "\n\n![image](" ++ imgUrl ++ ")"
+            in
+            ( { model
+                | uploadingImage = False
+                , bodyMarkdown = model.bodyMarkdown ++ snippet
+                , feedback = Just ( "alert-ok", "Image uploaded and inserted into campaign body." )
+              }
+            , Cmd.none
+            )
+
+        UploadedImage _ (Err err) ->
+            ( { model
+                | uploadingImage = False
+                , feedback = Just ( "alert-bad", "Image upload failed: " ++ Api.httpErrorToString err )
+              }
+            , Cmd.none
+            )
 
         SubmitForm ->
             let
@@ -263,6 +325,11 @@ update msg model =
                 , subject = ""
                 , bodyMarkdown = ""
                 , selectedOutputIds = []
+                , waBodyText = ""
+                , waTemplateName = ""
+                , waTemplateLang = "en"
+                , igCaption = ""
+                , igMediaUrls = ""
                 , feedback = Just ( "alert-ok", "Saved campaign \"" ++ saved.subject ++ "\"." )
               }
             , Cmd.none
@@ -351,8 +418,8 @@ update msg model =
             ( { model | feedback = Nothing }, Cmd.none )
 
 
-view : Bootstrap -> Model -> Html Msg
-view bootstrap model =
+view : String -> Bootstrap -> Model -> Html Msg
+view origin bootstrap model =
     div [ class "page-wrap" ]
         [ Page.Content.viewSubNav Route.Issues
         , Ui.pageHeader
@@ -371,7 +438,7 @@ view bootstrap model =
             Nothing ->
                 text ""
         , if model.showForm then
-            viewEditor bootstrap model
+            viewEditor origin bootstrap model
 
           else
             text ""
@@ -405,8 +472,8 @@ viewTestSendBar bootstrap model =
         ]
 
 
-viewEditor : Bootstrap -> Model -> Html Msg
-viewEditor bootstrap model =
+viewEditor : String -> Bootstrap -> Model -> Html Msg
+viewEditor origin bootstrap model =
     let
         outputs =
             RemoteData.withDefault [] model.outputs
@@ -452,7 +519,23 @@ viewEditor bootstrap model =
                             )
                     ]
                 , div [ class "field field-full" ]
-                    [ label [] [ text "Body (Markdown)" ]
+                    [ div [ class "card-header", Html.Attributes.style "margin-bottom" "6px" ]
+                        [ label [] [ text "Body (Markdown)" ]
+                        , button
+                            [ type_ "button"
+                            , class "btn btn-sm"
+                            , disabled model.uploadingImage
+                            , onClick (PickImage origin)
+                            ]
+                            [ text
+                                (if model.uploadingImage then
+                                    "Uploading…"
+
+                                 else
+                                    "Upload image"
+                                )
+                            ]
+                        ]
                     , textarea
                         [ class "textarea"
                         , required True

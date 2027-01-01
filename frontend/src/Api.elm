@@ -31,11 +31,16 @@ module Api exposing
     , startInstagramOAuth
     , testInput
     , testSendIssue
+    , unsubscribe
     , updateAccountName
+    , updateDigest
+    , updateInput
     , updateIssue
+    , updateOrg
+    , updateOutput
     , updateOutputBranding
     , updateUserPermissions
-    , unsubscribe
+    , uploadMedia
     )
 
 {-| HTTP client for the GossipGirl API.
@@ -45,8 +50,8 @@ Every mutation request (`POST`, `PUT`, `DELETE`) carries the
 
 -}
 
+import File exposing (File)
 import Http
-import Url
 import Json.Decode as D exposing (Decoder)
 import Json.Encode as E
 import Types
@@ -66,7 +71,9 @@ import Types
         , Subscriber
         , TeamUser
         , TestFetchResult
+        , UploadedMedia
         )
+import Url
 
 
 csrfHeaders : List Http.Header
@@ -203,6 +210,23 @@ createOrg payload toMsg =
         }
 
 
+updateOrg : String -> { name : String, currency : String } -> (Result Http.Error () -> msg) -> Cmd msg
+updateOrg orgId payload toMsg =
+    mutateJson
+        { method = "PUT"
+        , url = "/api/orgs/" ++ Url.percentEncode orgId
+        , body =
+            Http.jsonBody
+                (E.object
+                    [ ( "name", E.string payload.name )
+                    , ( "currency", E.string payload.currency )
+                    ]
+                )
+        , decoder = D.field "ok" D.bool |> D.map (\_ -> ())
+        , toMsg = toMsg
+        }
+
+
 getOrgBilling : String -> (Result Http.Error OrgBilling -> msg) -> Cmd msg
 getOrgBilling orgId toMsg =
     getJson ("/api/orgs/" ++ Url.percentEncode orgId ++ "/billing") Types.orgBillingDecoder toMsg
@@ -245,6 +269,7 @@ createInput :
     , accountId : Maybe String
     , config : E.Value
     , token : String
+    , enabled : Bool
     }
     -> (Result Http.Error InputSource -> msg)
     -> Cmd msg
@@ -255,6 +280,7 @@ createInput payload toMsg =
             , ( "name", E.string payload.name )
             , ( "kind", E.string payload.kind )
             , ( "config", payload.config )
+            , ( "enabled", E.bool payload.enabled )
             ]
                 ++ (case payload.accountId of
                         Just aid ->
@@ -277,6 +303,54 @@ createInput payload toMsg =
     mutateJson
         { method = "POST"
         , url = "/api/inputs"
+        , body = Http.jsonBody (E.object fields)
+        , decoder = Types.inputSourceDecoder
+        , toMsg = toMsg
+        }
+
+
+updateInput :
+    String
+    ->
+        { name : String
+        , kind : String
+        , accountId : Maybe String
+        , config : E.Value
+        , secret : Maybe String
+        , enabled : Bool
+        }
+    -> (Result Http.Error InputSource -> msg)
+    -> Cmd msg
+updateInput id payload toMsg =
+    let
+        fields =
+            [ ( "name", E.string payload.name )
+            , ( "kind", E.string payload.kind )
+            , ( "config", payload.config )
+            , ( "enabled", E.bool payload.enabled )
+            ]
+                ++ (case payload.accountId of
+                        Just aid ->
+                            if String.isEmpty (String.trim aid) then
+                                []
+
+                            else
+                                [ ( "accountId", E.string (String.trim aid) ) ]
+
+                        Nothing ->
+                            []
+                   )
+                ++ (case payload.secret of
+                        Just s ->
+                            [ ( "secret", E.string s ) ]
+
+                        Nothing ->
+                            []
+                   )
+    in
+    mutateJson
+        { method = "PUT"
+        , url = "/api/inputs/" ++ Url.percentEncode id
         , body = Http.jsonBody (E.object fields)
         , decoder = Types.inputSourceDecoder
         , toMsg = toMsg
@@ -334,6 +408,42 @@ createOutput payload toMsg =
                     , ( "description", E.string payload.description )
                     , ( "fromEmail", E.string payload.fromEmail )
                     , ( "doubleOptin", E.bool (payload.optin == "double") )
+                    ]
+                )
+        , decoder = Types.outputChannelDecoder
+        , toMsg = toMsg
+        }
+
+
+updateOutput :
+    String
+    ->
+        { name : String
+        , slug : String
+        , description : String
+        , fromName : String
+        , fromEmail : String
+        , replyTo : String
+        , doubleOptin : Bool
+        , publicSignup : Bool
+        }
+    -> (Result Http.Error OutputChannel -> msg)
+    -> Cmd msg
+updateOutput id payload toMsg =
+    mutateJson
+        { method = "PUT"
+        , url = "/api/outputs/" ++ Url.percentEncode id
+        , body =
+            Http.jsonBody
+                (E.object
+                    [ ( "name", E.string payload.name )
+                    , ( "slug", E.string payload.slug )
+                    , ( "description", E.string payload.description )
+                    , ( "fromName", E.string payload.fromName )
+                    , ( "fromEmail", E.string payload.fromEmail )
+                    , ( "replyTo", E.string payload.replyTo )
+                    , ( "doubleOptin", E.bool payload.doubleOptin )
+                    , ( "publicSignup", E.bool payload.publicSignup )
                     ]
                 )
         , decoder = Types.outputChannelDecoder
@@ -500,6 +610,8 @@ createDigest :
     , aiEnabled : Bool
     , aiPrompt : String
     , approvalMode : String
+    , subjectTemplate : String
+    , enabled : Bool
     }
     -> (Result Http.Error DigestRule -> msg)
     -> Cmd msg
@@ -519,9 +631,68 @@ createDigest payload toMsg =
                     , ( "useAi", E.bool payload.aiEnabled )
                     , ( "systemPrompt", E.string payload.aiPrompt )
                     , ( "approvalMode", E.string payload.approvalMode )
+                    , ( "subjectTemplate", E.string payload.subjectTemplate )
+                    , ( "enabled", E.bool payload.enabled )
                     ]
                 )
         , decoder = Types.digestRuleDecoder
+        , toMsg = toMsg
+        }
+
+
+updateDigest :
+    String
+    ->
+        { name : String
+        , inputIds : List String
+        , outputIds : List String
+        , filterMode : String
+        , upcomingDays : Int
+        , cronSchedule : String
+        , aiEnabled : Bool
+        , aiPrompt : String
+        , approvalMode : String
+        , subjectTemplate : String
+        , enabled : Bool
+        }
+    -> (Result Http.Error DigestRule -> msg)
+    -> Cmd msg
+updateDigest id payload toMsg =
+    mutateJson
+        { method = "PUT"
+        , url = "/api/digests/" ++ Url.percentEncode id
+        , body =
+            Http.jsonBody
+                (E.object
+                    [ ( "name", E.string payload.name )
+                    , ( "inputIds", E.list E.string payload.inputIds )
+                    , ( "outputIds", E.list E.string payload.outputIds )
+                    , ( "windowMode", E.string payload.filterMode )
+                    , ( "upcomingDays", E.int payload.upcomingDays )
+                    , ( "scheduleCron", E.string payload.cronSchedule )
+                    , ( "useAi", E.bool payload.aiEnabled )
+                    , ( "systemPrompt", E.string payload.aiPrompt )
+                    , ( "approvalMode", E.string payload.approvalMode )
+                    , ( "subjectTemplate", E.string payload.subjectTemplate )
+                    , ( "enabled", E.bool payload.enabled )
+                    ]
+                )
+        , decoder = Types.digestRuleDecoder
+        , toMsg = toMsg
+        }
+
+
+
+-- MEDIA
+
+
+uploadMedia : File -> (Result Http.Error UploadedMedia -> msg) -> Cmd msg
+uploadMedia file toMsg =
+    mutateJson
+        { method = "POST"
+        , url = "/api/media"
+        , body = Http.multipartBody [ Http.filePart "file" file ]
+        , decoder = Types.uploadedMediaDecoder
         , toMsg = toMsg
         }
 
@@ -605,6 +776,7 @@ createSubscriber payload toMsg =
         , decoder = Types.subscriberDecoder
         , toMsg = toMsg
         }
+
 
 
 -- SENDER ACCOUNTS (EMAIL, WHATSAPP CLOUD API, WHATSAPP CHANNELS)

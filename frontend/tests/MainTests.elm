@@ -209,7 +209,7 @@ decoderTests =
 
                     Err err ->
                         Expect.fail (D.errorToString err)
-        , test "decodes InputSource with nested config fields" <|
+        , test "decodes InputSource with nested config fields, includeSections, and status" <|
             \_ ->
                 let
                     raw =
@@ -217,12 +217,16 @@ decoderTests =
                         {
                           "id": "in-1",
                           "name": "Docs",
+                          "enabled": false,
+                          "lastCheckedAt": "2026-01-02T12:00:00Z",
+                          "lastStatus": "ok: 12 items",
                           "config": {
                             "provider": "forgejo",
                             "apiBase": "https://git.example.com",
                             "repo": "org/docs",
                             "branch": "main",
-                            "contentPaths": ["content/posts"],
+                            "contentPaths": ["content/posts", "content/events"],
+                            "includeSections": ["posts", "events"],
                             "siteBaseUrl": "https://example.com"
                           }
                         }
@@ -234,17 +238,98 @@ decoderTests =
                             { provider = src.provider
                             , baseUrl = src.baseUrl
                             , contentGlob = src.contentGlob
+                            , includeSections = src.includeSections
                             , siteBaseUrl = src.siteBaseUrl
+                            , enabled = src.enabled
+                            , lastCheckedAt = src.lastCheckedAt
+                            , lastStatus = src.lastStatus
                             }
                             { provider = "forgejo"
                             , baseUrl = "https://git.example.com"
-                            , contentGlob = "content/posts"
+                            , contentGlob = "content/posts, content/events"
+                            , includeSections = "posts, events"
                             , siteBaseUrl = "https://example.com"
+                            , enabled = False
+                            , lastCheckedAt = Just "2026-01-02T12:00:00Z"
+                            , lastStatus = Just "ok: 12 items"
                             }
 
                     Err err ->
                         Expect.fail (D.errorToString err)
-        , test "decodes DigestRule" <|
+        , test "decodes TestFetchResult for ok and error payloads" <|
+            \_ ->
+                let
+                    rawOk =
+                        """
+                        {
+                          "ok": true,
+                          "itemCount": 25,
+                          "items": [
+                            { "title": "Post 1", "url": "https://example.com/1", "eventDate": "2026-01-01", "summary": "Hello", "itemKey": "posts/1.md" }
+                          ],
+                          "message": "ok: 25 items"
+                        }
+                        """
+
+                    rawErr =
+                        """
+                        {
+                          "ok": false,
+                          "itemCount": 0,
+                          "items": [],
+                          "message": "Repository not found"
+                        }
+                        """
+                in
+                case ( D.decodeString (Types.testFetchResultDecoder "in-1") rawOk, D.decodeString (Types.testFetchResultDecoder "in-1") rawErr ) of
+                    ( Ok okRes, Ok errRes ) ->
+                        Expect.equal
+                            ( { ok = okRes.ok, count = okRes.count, shown = List.length okRes.items, message = okRes.message }
+                            , { ok = errRes.ok, count = errRes.count, shown = List.length errRes.items, message = errRes.message }
+                            )
+                            ( { ok = True, count = 25, shown = 1, message = "ok: 25 items" }
+                            , { ok = False, count = 0, shown = 0, message = "Repository not found" }
+                            )
+
+                    _ ->
+                        Expect.fail "Failed to decode TestFetchResult payloads"
+        , test "decodes OutputChannel with fromName, replyTo, and publicSignup" <|
+            \_ ->
+                let
+                    raw =
+                        """
+                        {
+                          "id": "out-1",
+                          "name": "Weekly News",
+                          "slug": "weekly-news",
+                          "description": "Weekly digest",
+                          "fromName": "Editorial Team",
+                          "fromEmail": "news@example.com",
+                          "replyTo": "reply@example.com",
+                          "doubleOptin": true,
+                          "publicSignup": false
+                        }
+                        """
+                in
+                case D.decodeString Types.outputChannelDecoder raw of
+                    Ok out ->
+                        Expect.equal
+                            { fromName = out.fromName
+                            , fromEmail = out.fromEmail
+                            , replyTo = out.replyTo
+                            , optin = out.optin
+                            , publicSignup = out.publicSignup
+                            }
+                            { fromName = "Editorial Team"
+                            , fromEmail = "news@example.com"
+                            , replyTo = Just "reply@example.com"
+                            , optin = "double"
+                            , publicSignup = False
+                            }
+
+                    Err err ->
+                        Expect.fail (D.errorToString err)
+        , test "decodes DigestRule with subjectTemplate and lastRun" <|
             \_ ->
                 let
                     raw =
@@ -260,7 +345,16 @@ decoderTests =
                           "useAi": true,
                           "systemPrompt": "Keep it brief",
                           "approvalMode": "draft",
-                          "enabled": true
+                          "subjectTemplate": "{{name}} ({{count}})",
+                          "enabled": true,
+                          "lastRun": {
+                            "status": "failed",
+                            "items_found": 3,
+                            "issue_id": null,
+                            "error": "Upstream timeout",
+                            "started_at": "2026-01-03T09:00:00Z",
+                            "finished_at": "2026-01-03T09:00:05Z"
+                          }
                         }
                         """
                 in
@@ -271,11 +365,53 @@ decoderTests =
                             , filterMode = dig.filterMode
                             , upcomingDays = dig.upcomingDays
                             , aiEnabled = dig.aiEnabled
+                            , subjectTemplate = dig.subjectTemplate
+                            , lastRunStatus = Maybe.map .status dig.lastRun
+                            , lastRunError = Maybe.andThen .error dig.lastRun
+                            , lastRunItems = Maybe.map .itemsFound dig.lastRun
                             }
                             { name = "Monday Digest"
                             , filterMode = "upcoming_days"
                             , upcomingDays = 14
                             , aiEnabled = True
+                            , subjectTemplate = "{{name}} ({{count}})"
+                            , lastRunStatus = Just "failed"
+                            , lastRunError = Just "Upstream timeout"
+                            , lastRunItems = Just 3
+                            }
+
+                    Err err ->
+                        Expect.fail (D.errorToString err)
+        , test "decodes DigestDryRunResult with skippedEmpty, usedAi, status, and itemCount" <|
+            \_ ->
+                let
+                    raw =
+                        """
+                        {
+                          "skippedEmpty": true,
+                          "itemCount": 0,
+                          "items": [],
+                          "subject": "Monday Digest",
+                          "bodyMarkdown": "",
+                          "usedAi": false,
+                          "status": "skipped_empty"
+                        }
+                        """
+                in
+                case D.decodeString (Types.digestDryRunDecoder "dig-1") raw of
+                    Ok res ->
+                        Expect.equal
+                            { digestId = res.digestId
+                            , skippedEmpty = res.skippedEmpty
+                            , itemCount = res.itemCount
+                            , usedAi = res.usedAi
+                            , status = res.status
+                            }
+                            { digestId = "dig-1"
+                            , skippedEmpty = True
+                            , itemCount = 0
+                            , usedAi = False
+                            , status = "skipped_empty"
                             }
 
                     Err err ->

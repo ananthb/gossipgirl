@@ -543,7 +543,6 @@ view bootstrap model =
 viewSubscribers : Bool -> Bool -> List OutputChannel -> Model -> Html Msg
 viewSubscribers isAdmin whatsappEnabled outputs model =
     let
-
         outputName oid =
             outputs
                 |> List.filter (\o -> o.id == oid)

@@ -1,6 +1,7 @@
 module Types exposing
     ( Bootstrap
     , DigestDryRunResult
+    , DigestLastRun
     , DigestRule
     , FetchedItem
     , InputSource
@@ -18,6 +19,7 @@ module Types exposing
     , Subscriber
     , TeamUser
     , TestFetchResult
+    , UploadedMedia
     , User
     , bootstrapDecoder
     , canDraftOutput
@@ -25,6 +27,7 @@ module Types exposing
     , canPublishOutput
     , canReadInput
     , digestDryRunDecoder
+    , digestLastRunDecoder
     , digestRuleDecoder
     , emptyPermissions
     , fetchedItemDecoder
@@ -41,6 +44,7 @@ module Types exposing
     , subscriberDecoder
     , teamUserDecoder
     , testFetchResultDecoder
+    , uploadedMediaDecoder
     )
 
 {-| Core domain types, permission predicates, and JSON decoders.
@@ -139,12 +143,16 @@ type alias InputSource =
     , repo : String
     , branch : String
     , contentGlob : String
+    , includeSections : String
     , siteBaseUrl : String
     , igUserId : String
     , phoneNumberId : String
     , allowedSenders : List String
     , channelId : String
     , hasToken : Bool
+    , enabled : Bool
+    , lastCheckedAt : Maybe String
+    , lastStatus : Maybe String
     , createdAt : String
     }
 
@@ -167,8 +175,18 @@ type alias FetchedItem =
 
 type alias TestFetchResult =
     { inputId : String
+    , ok : Bool
     , count : Int
     , items : List FetchedItem
+    , message : String
+    }
+
+
+type alias UploadedMedia =
+    { key : String
+    , url : String
+    , contentType : String
+    , size : Int
     }
 
 
@@ -200,8 +218,11 @@ type alias OutputChannel =
     , name : String
     , slug : String
     , description : String
+    , fromName : String
     , fromEmail : String
+    , replyTo : Maybe String
     , optin : String
+    , publicSignup : Bool
     , branding : ListBranding
     , subscriberCount : Maybe Int
     , accountIds : List String
@@ -237,6 +258,16 @@ type alias Issue =
     }
 
 
+type alias DigestLastRun =
+    { status : String
+    , itemsFound : Int
+    , issueId : Maybe String
+    , error : Maybe String
+    , startedAt : String
+    , finishedAt : Maybe String
+    }
+
+
 type alias DigestRule =
     { id : String
     , name : String
@@ -248,16 +279,22 @@ type alias DigestRule =
     , aiEnabled : Bool
     , aiPrompt : String
     , approvalMode : String
+    , subjectTemplate : String
     , enabled : Bool
     , lastRunAt : Maybe String
+    , lastRun : Maybe DigestLastRun
     }
 
 
 type alias DigestDryRunResult =
     { digestId : String
+    , skippedEmpty : Bool
+    , itemCount : Int
     , items : List FetchedItem
     , draftedSubject : String
     , draftedBody : String
+    , usedAi : Bool
+    , status : String
     }
 
 
@@ -504,12 +541,16 @@ inputSourceDecoder =
         |> andMap (config "repo" D.string "")
         |> andMap (config "branch" D.string "main")
         |> andMap (config "contentPaths" (D.list D.string |> D.map (String.join ", ")) "content")
+        |> andMap (config "includeSections" (D.list D.string |> D.map (String.join ", ")) "")
         |> andMap (config "siteBaseUrl" D.string "")
         |> andMap (config "igUserId" D.string "")
         |> andMap (config "phoneNumberId" D.string "")
         |> andMap (config "allowedSenders" (D.list D.string) [])
         |> andMap (config "channelId" D.string "")
         |> andMap (optFieldEither "hasSecret" "hasToken" D.bool False)
+        |> andMap (optFieldEither "enabled" "enabled" D.bool True)
+        |> andMap (maybeFieldEither "lastCheckedAt" "last_checked_at" D.string)
+        |> andMap (maybeFieldEither "lastStatus" "last_status" D.string)
         |> andMap (optFieldEither "createdAt" "created_at" D.string "")
 
 
@@ -535,8 +576,19 @@ testFetchResultDecoder : String -> Decoder TestFetchResult
 testFetchResultDecoder fallbackId =
     D.succeed TestFetchResult
         |> andMap (optFieldEither "inputId" "input_id" D.string fallbackId)
+        |> andMap (optFieldEither "ok" "ok" D.bool True)
         |> andMap (optFieldEither "itemCount" "count" D.int 0)
         |> andMap (optFieldEither "items" "items" (D.list fetchedItemDecoder) [])
+        |> andMap (optFieldEither "message" "message" D.string "")
+
+
+uploadedMediaDecoder : Decoder UploadedMedia
+uploadedMediaDecoder =
+    D.succeed UploadedMedia
+        |> andMap (D.field "key" D.string)
+        |> andMap (D.field "url" D.string)
+        |> andMap (optFieldEither "contentType" "content_type" D.string "")
+        |> andMap (optFieldEither "size" "size" D.int 0)
 
 
 senderAccountDecoder : Decoder SenderAccount
@@ -581,8 +633,24 @@ outputChannelDecoder =
         |> andMap (D.field "name" D.string)
         |> andMap (optFieldEither "slug" "slug" D.string "")
         |> andMap (optFieldEither "description" "description" D.string "")
+        |> andMap (optFieldEither "fromName" "from_name" D.string "")
         |> andMap (optFieldEither "fromEmail" "from_email" D.string "")
-        |> andMap (D.oneOf [ D.field "doubleOptin" D.bool |> D.map (\v -> if v then "double" else "single"), optFieldEither "optin" "optin" D.string "double" ])
+        |> andMap (maybeFieldEither "replyTo" "reply_to" D.string)
+        |> andMap
+            (D.oneOf
+                [ D.field "doubleOptin" D.bool
+                    |> D.map
+                        (\v ->
+                            if v then
+                                "double"
+
+                            else
+                                "single"
+                        )
+                , optFieldEither "optin" "optin" D.string "double"
+                ]
+            )
+        |> andMap (optFieldEither "publicSignup" "public_signup" D.bool True)
         |> andMap (optFieldEither "branding" "branding" listBrandingDecoder emptyBranding)
         |> andMap (maybeFieldEither "subscriberCount" "subscriber_count" D.int)
         |> andMap (optFieldEither "accountIds" "account_ids" (D.list D.string) [])
@@ -619,6 +687,17 @@ issueDecoder =
         |> andMap (maybeFieldEither "sentAt" "publishedAt" D.string)
 
 
+digestLastRunDecoder : Decoder DigestLastRun
+digestLastRunDecoder =
+    D.succeed DigestLastRun
+        |> andMap (optFieldEither "status" "status" D.string "")
+        |> andMap (optFieldEither "items_found" "itemsFound" D.int 0)
+        |> andMap (maybeFieldEither "issue_id" "issueId" D.string)
+        |> andMap (maybeFieldEither "error" "error" D.string)
+        |> andMap (optFieldEither "started_at" "startedAt" D.string "")
+        |> andMap (maybeFieldEither "finished_at" "finishedAt" D.string)
+
+
 digestRuleDecoder : Decoder DigestRule
 digestRuleDecoder =
     D.succeed DigestRule
@@ -632,17 +711,23 @@ digestRuleDecoder =
         |> andMap (optFieldEither "useAi" "ai_enabled" D.bool False)
         |> andMap (optFieldEither "systemPrompt" "ai_prompt" D.string "")
         |> andMap (optFieldEither "approvalMode" "approval_mode" D.string "draft")
+        |> andMap (optFieldEither "subjectTemplate" "subject_template" D.string "{{name}} — {{date}}")
         |> andMap (optFieldEither "enabled" "enabled" D.bool True)
         |> andMap (maybeFieldEither "lastRunAt" "last_run_at" D.string)
+        |> andMap (maybeFieldEither "lastRun" "last_run" digestLastRunDecoder)
 
 
 digestDryRunDecoder : String -> Decoder DigestDryRunResult
 digestDryRunDecoder fallbackId =
     D.succeed DigestDryRunResult
         |> andMap (optFieldEither "digestId" "digest_id" D.string fallbackId)
+        |> andMap (optFieldEither "skippedEmpty" "skipped_empty" D.bool False)
+        |> andMap (optFieldEither "itemCount" "item_count" D.int 0)
         |> andMap (optFieldEither "items" "items" (D.list fetchedItemDecoder) [])
         |> andMap (optFieldEither "subject" "drafted_subject" D.string "")
         |> andMap (optFieldEither "bodyMarkdown" "drafted_body" D.string "")
+        |> andMap (optFieldEither "usedAi" "used_ai" D.bool False)
+        |> andMap (optFieldEither "status" "status" D.string "")
 
 
 subscriberDecoder : Decoder Subscriber
