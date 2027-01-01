@@ -693,7 +693,7 @@ viewActivePage bs model =
             Html.map InputsMsg (Page.Inputs.view bs model.inputsPage)
 
         Route.Issues ->
-            Html.map IssuesMsg (Page.Issues.view bs model.issuesPage)
+            Html.map IssuesMsg (Page.Issues.view model.origin bs model.issuesPage)
 
         Route.Digests ->
             Html.map DigestsMsg (Page.Digests.view bs model.digestsPage)

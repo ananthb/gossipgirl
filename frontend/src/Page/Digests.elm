@@ -5,13 +5,13 @@ module Page.Digests exposing (Model, Msg, init, load, update, view)
 
 import Api
 import Html exposing (Html, button, div, form, h2, h3, input, label, li, option, p, pre, select, span, table, tbody, td, text, textarea, th, thead, tr, ul)
-import Html.Attributes exposing (checked, class, disabled, placeholder, required, selected, type_, value)
+import Html.Attributes exposing (checked, class, disabled, placeholder, required, selected, title, type_, value)
 import Html.Events exposing (onCheck, onClick, onInput, onSubmit)
 import Http
 import Page.Content
 import RemoteData exposing (WebData)
 import Route
-import Types exposing (Bootstrap, DigestDryRunResult, DigestRule, InputSource, OutputChannel)
+import Types exposing (Bootstrap, DigestDryRunResult, DigestLastRun, DigestRule, InputSource, OutputChannel)
 import Ui
 
 
@@ -20,6 +20,7 @@ type alias Model =
     , inputs : WebData (List InputSource)
     , outputs : WebData (List OutputChannel)
     , showForm : Bool
+    , editingId : Maybe String
     , name : String
     , selectedInputIds : List String
     , selectedOutputIds : List String
@@ -29,6 +30,8 @@ type alias Model =
     , aiEnabled : Bool
     , aiPrompt : String
     , approvalMode : String
+    , subjectTemplate : String
+    , enabled : Bool
     , saving : Bool
     , runningId : Maybe String
     , dryRunResult : Maybe DigestDryRunResult
@@ -41,6 +44,7 @@ type Msg
     | GotInputs (Result Http.Error (List InputSource))
     | GotOutputs (Result Http.Error (List OutputChannel))
     | ToggleForm
+    | OpenEditForm DigestRule
     | SetName String
     | ToggleInput String
     | ToggleOutput String
@@ -50,12 +54,15 @@ type Msg
     | SetAiEnabled Bool
     | SetAiPrompt String
     | SetApprovalMode String
-    | SubmitCreate
-    | CreatedDigest (Result Http.Error DigestRule)
+    | SetSubjectTemplate String
+    | SetEnabled Bool
+    | SubmitForm
+    | SavedDigest Bool (Result Http.Error DigestRule)
     | DeleteDigest String
     | DeletedDigest String (Result Http.Error ())
     | RunDryRun String
     | GotDryRun (Result Http.Error DigestDryRunResult)
+    | CloseDryRun
     | DismissFeedback
 
 
@@ -65,6 +72,7 @@ init =
     , inputs = RemoteData.NotAsked
     , outputs = RemoteData.NotAsked
     , showForm = False
+    , editingId = Nothing
     , name = ""
     , selectedInputIds = []
     , selectedOutputIds = []
@@ -74,10 +82,30 @@ init =
     , aiEnabled = False
     , aiPrompt = ""
     , approvalMode = "draft"
+    , subjectTemplate = "{{name}} — {{date}}"
+    , enabled = True
     , saving = False
     , runningId = Nothing
     , dryRunResult = Nothing
     , feedback = Nothing
+    }
+
+
+resetFormFields : Model -> Model
+resetFormFields model =
+    { model
+        | editingId = Nothing
+        , name = ""
+        , selectedInputIds = []
+        , selectedOutputIds = []
+        , filterMode = "published_since_last_run"
+        , upcomingDays = "7"
+        , cronSchedule = "0 9 * * 1"
+        , aiEnabled = False
+        , aiPrompt = ""
+        , approvalMode = "draft"
+        , subjectTemplate = "{{name}} — {{date}}"
+        , enabled = True
     }
 
 
@@ -109,7 +137,40 @@ update msg model =
             ( { model | outputs = RemoteData.fromResult res }, Cmd.none )
 
         ToggleForm ->
-            ( { model | showForm = not model.showForm, feedback = Nothing }, Cmd.none )
+            if model.showForm then
+                ( { model | showForm = False, editingId = Nothing, feedback = Nothing }, Cmd.none )
+
+            else
+                let
+                    fresh =
+                        resetFormFields model
+                in
+                ( { fresh | showForm = True, feedback = Nothing }, Cmd.none )
+
+        OpenEditForm item ->
+            ( { model
+                | showForm = True
+                , editingId = Just item.id
+                , name = item.name
+                , selectedInputIds = item.inputIds
+                , selectedOutputIds = item.outputIds
+                , filterMode = item.filterMode
+                , upcomingDays = String.fromInt item.upcomingDays
+                , cronSchedule = item.cronSchedule
+                , aiEnabled = item.aiEnabled
+                , aiPrompt = item.aiPrompt
+                , approvalMode = item.approvalMode
+                , subjectTemplate =
+                    if String.isEmpty (String.trim item.subjectTemplate) then
+                        "{{name}} — {{date}}"
+
+                    else
+                        item.subjectTemplate
+                , enabled = item.enabled
+                , feedback = Nothing
+              }
+            , Cmd.none
+            )
 
         SetName v ->
             ( { model | name = v }, Cmd.none )
@@ -138,41 +199,88 @@ update msg model =
         SetApprovalMode v ->
             ( { model | approvalMode = v }, Cmd.none )
 
-        SubmitCreate ->
+        SetSubjectTemplate v ->
+            ( { model | subjectTemplate = v }, Cmd.none )
+
+        SetEnabled v ->
+            ( { model | enabled = v }, Cmd.none )
+
+        SubmitForm ->
             let
                 days =
                     String.toInt model.upcomingDays |> Maybe.withDefault 7
+
+                subjectTpl =
+                    let
+                        trimmed =
+                            String.trim model.subjectTemplate
+                    in
+                    if String.isEmpty trimmed then
+                        "{{name}} — {{date}}"
+
+                    else
+                        trimmed
+
+                payload =
+                    { name = String.trim model.name
+                    , inputIds = model.selectedInputIds
+                    , outputIds = model.selectedOutputIds
+                    , filterMode = model.filterMode
+                    , upcomingDays = days
+                    , cronSchedule = String.trim model.cronSchedule
+                    , aiEnabled = model.aiEnabled
+                    , aiPrompt = String.trim model.aiPrompt
+                    , approvalMode = model.approvalMode
+                    , subjectTemplate = subjectTpl
+                    , enabled = model.enabled
+                    }
             in
             ( { model | saving = True, feedback = Nothing }
-            , Api.createDigest
-                { name = String.trim model.name
-                , inputIds = model.selectedInputIds
-                , outputIds = model.selectedOutputIds
-                , filterMode = model.filterMode
-                , upcomingDays = days
-                , cronSchedule = String.trim model.cronSchedule
-                , aiEnabled = model.aiEnabled
-                , aiPrompt = String.trim model.aiPrompt
-                , approvalMode = model.approvalMode
-                }
-                CreatedDigest
+            , case model.editingId of
+                Just id ->
+                    Api.updateDigest id payload (SavedDigest True)
+
+                Nothing ->
+                    Api.createDigest payload (SavedDigest False)
             )
 
-        CreatedDigest (Ok created) ->
-            ( { model
-                | digests = RemoteData.map (\xs -> created :: xs) model.digests
+        SavedDigest isEdit (Ok saved) ->
+            let
+                upsert xs =
+                    if isEdit && List.any (\d -> d.id == saved.id) xs then
+                        List.map
+                            (\d ->
+                                if d.id == saved.id then
+                                    saved
+
+                                else
+                                    d
+                            )
+                            xs
+
+                    else
+                        saved :: xs
+
+                fresh =
+                    resetFormFields model
+
+                verb =
+                    if isEdit then
+                        "updated"
+
+                    else
+                        "created"
+            in
+            ( { fresh
+                | digests = RemoteData.map upsert model.digests
                 , saving = False
                 , showForm = False
-                , name = ""
-                , selectedInputIds = []
-                , selectedOutputIds = []
-                , aiPrompt = ""
-                , feedback = Just ( "alert-ok", "Digest \"" ++ created.name ++ "\" created." )
+                , feedback = Just ( "alert-ok", "Digest \"" ++ saved.name ++ "\" " ++ verb ++ "." )
               }
             , Cmd.none
             )
 
-        CreatedDigest (Err err) ->
+        SavedDigest _ (Err err) ->
             ( { model | saving = False, feedback = Just ( "alert-bad", Api.httpErrorToString err ) }, Cmd.none )
 
         DeleteDigest id ->
@@ -183,6 +291,18 @@ update msg model =
         DeletedDigest id (Ok ()) ->
             ( { model
                 | digests = RemoteData.map (List.filter (\d -> d.id /= id)) model.digests
+                , showForm =
+                    if model.editingId == Just id then
+                        False
+
+                    else
+                        model.showForm
+                , editingId =
+                    if model.editingId == Just id then
+                        Nothing
+
+                    else
+                        model.editingId
                 , dryRunResult =
                     case model.dryRunResult of
                         Just r ->
@@ -208,16 +328,34 @@ update msg model =
             )
 
         GotDryRun (Ok res) ->
+            let
+                count =
+                    if res.itemCount > 0 then
+                        res.itemCount
+
+                    else
+                        List.length res.items
+
+                msgText =
+                    if res.skippedEmpty then
+                        "Preview complete: no matching items (this run would be skipped)."
+
+                    else
+                        "Found " ++ String.fromInt count ++ " item(s)."
+            in
             ( { model
                 | runningId = Nothing
                 , dryRunResult = Just res
-                , feedback = Just ( "alert-ok", "Found " ++ String.fromInt (List.length res.items) ++ " items." )
+                , feedback = Just ( "alert-ok", msgText )
               }
             , Cmd.none
             )
 
         GotDryRun (Err err) ->
             ( { model | runningId = Nothing, feedback = Just ( "alert-bad", "Preview failed: " ++ Api.httpErrorToString err ) }, Cmd.none )
+
+        CloseDryRun ->
+            ( { model | dryRunResult = Nothing }, Cmd.none )
 
         DismissFeedback ->
             ( { model | feedback = Nothing }, Cmd.none )
@@ -247,7 +385,7 @@ view bootstrap model =
             Nothing ->
                 text ""
         , if model.showForm then
-            viewCreateForm bootstrap model
+            viewForm bootstrap model
 
           else
             text ""
@@ -261,9 +399,12 @@ view bootstrap model =
         ]
 
 
-viewCreateForm : Bootstrap -> Model -> Html Msg
-viewCreateForm bootstrap model =
+viewForm : Bootstrap -> Model -> Html Msg
+viewForm bootstrap model =
     let
+        isEditing =
+            model.editingId /= Nothing
+
         inputs =
             RemoteData.withDefault [] model.inputs
 
@@ -272,8 +413,16 @@ viewCreateForm bootstrap model =
                 |> List.filter (\out -> Types.canDraftOutput bootstrap.user bootstrap.permissions out.id)
     in
     div [ class "card" ]
-        [ h2 [] [ text "New Digest" ]
-        , form [ onSubmit SubmitCreate ]
+        [ h2 []
+            [ text
+                (if isEditing then
+                    "Edit Digest"
+
+                 else
+                    "New Digest"
+                )
+            ]
+        , form [ onSubmit SubmitForm ]
             [ div [ class "form-grid" ]
                 [ div [ class "field" ]
                     [ label [] [ text "Digest Name" ]
@@ -282,6 +431,11 @@ viewCreateForm bootstrap model =
                 , div [ class "field" ]
                     [ label [] [ text "Schedule (UTC, hourly cron)" ]
                     , input [ class "input mono", type_ "text", required True, placeholder "0 9 * * 1", value model.cronSchedule, onInput SetCronSchedule ] []
+                    ]
+                , div [ class "field" ]
+                    [ label [] [ text "Subject Template" ]
+                    , input [ class "input", type_ "text", placeholder "{{name}} — {{date}}", value model.subjectTemplate, onInput SetSubjectTemplate ] []
+                    , p [ class "muted small" ] [ text "Supports {{name}}, {{date}}, and {{count}}." ]
                     ]
                 , div [ class "field" ]
                     [ label [] [ text "Filter Mode" ]
@@ -360,6 +514,12 @@ viewCreateForm bootstrap model =
                     ]
                 , div [ class "field field-full" ]
                     [ label [ class "check-label" ]
+                        [ input [ type_ "checkbox", checked model.enabled, onCheck SetEnabled ] []
+                        , span [] [ text "Enabled (run automatically on schedule)" ]
+                        ]
+                    ]
+                , div [ class "field field-full" ]
+                    [ label [ class "check-label" ]
                         [ input [ type_ "checkbox", checked model.aiEnabled, onCheck SetAiEnabled ] []
                         , span [] [ text "Use AI to draft the campaign" ]
                         ]
@@ -381,15 +541,22 @@ viewCreateForm bootstrap model =
                 ]
             , div [ class "form-actions" ]
                 [ button [ type_ "button", class "btn", onClick ToggleForm ] [ text "Cancel" ]
-                , button [ type_ "submit", class "btn btn-primary", disabled
+                , button
+                    [ type_ "submit"
+                    , class "btn btn-primary"
+                    , disabled
                         (model.saving
                             || List.isEmpty model.selectedInputIds
                             || List.isEmpty model.selectedOutputIds
                             || (model.approvalMode == "auto_send" && not (Types.canPublishAllOutputs bootstrap.user bootstrap.permissions model.selectedOutputIds))
-                        ) ]
+                        )
+                    ]
                     [ text
                         (if model.saving then
                             "Saving…"
+
+                         else if isEditing then
+                            "Save Digest"
 
                          else
                             "Create Digest"
@@ -426,12 +593,63 @@ viewDigestsTable model =
                                     , th [] [ text "Filter" ]
                                     , th [] [ text "Schedule" ]
                                     , th [] [ text "Drafting" ]
+                                    , th [] [ text "Last Run" ]
                                     , th [] [ text "Actions" ]
                                     ]
                                 ]
                             , tbody [] (List.map (viewDigestRow model.runningId) digests)
                             ]
                         ]
+                ]
+
+
+viewLastRun : Maybe DigestLastRun -> Html Msg
+viewLastRun maybeRun =
+    case maybeRun of
+        Nothing ->
+            span [ class "muted small" ] [ text "Never" ]
+
+        Just lr ->
+            let
+                badgeClass =
+                    case lr.status of
+                        "failed" ->
+                            "badge-bad"
+
+                        "skipped_empty" ->
+                            ""
+
+                        _ ->
+                            "badge-ok"
+
+                tooltipAttrs =
+                    case lr.error of
+                        Just errMsg ->
+                            [ title errMsg ]
+
+                        Nothing ->
+                            if String.isEmpty lr.startedAt then
+                                []
+
+                            else
+                                [ title lr.startedAt ]
+            in
+            div tooltipAttrs
+                [ div [ class "row-actions" ]
+                    [ Ui.badge badgeClass lr.status
+                    , span [ class "muted small" ] [ text (String.fromInt lr.itemsFound ++ " items") ]
+                    ]
+                , case lr.error of
+                    Just errMsg ->
+                        if lr.status == "failed" && not (String.isEmpty (String.trim errMsg)) then
+                            p [ class "small", Html.Attributes.style "color" "var(--bad, #b91c1c)", Html.Attributes.style "margin-top" "4px" ]
+                                [ text errMsg ]
+
+                        else
+                            text ""
+
+                    Nothing ->
+                        text ""
                 ]
 
 
@@ -442,7 +660,16 @@ viewDigestRow runningId item =
             runningId == Just item.id
     in
     tr []
-        [ td [] [ text item.name ]
+        [ td []
+            [ div [] [ text item.name ]
+            , div [ class "row-actions" ]
+                [ if item.enabled then
+                    Ui.badge "badge-ok" "Enabled"
+
+                  else
+                    Ui.badge "badge-warn" "Paused"
+                ]
+            ]
         , td [ class "small" ]
             [ text
                 (if item.filterMode == "upcoming_days" then
@@ -475,9 +702,11 @@ viewDigestRow runningId item =
                     text ""
                 ]
             ]
+        , td [] [ viewLastRun item.lastRun ]
         , td []
             [ div [ class "row-actions" ]
-                [ button [ type_ "button", class "btn btn-sm", disabled isRunning, onClick (RunDryRun item.id) ]
+                [ button [ type_ "button", class "btn btn-sm", onClick (OpenEditForm item) ] [ text "Edit" ]
+                , button [ type_ "button", class "btn btn-sm", disabled isRunning, onClick (RunDryRun item.id) ]
                     [ text
                         (if isRunning then
                             "Running…"
@@ -494,37 +723,68 @@ viewDigestRow runningId item =
 
 viewDryRunPreview : DigestDryRunResult -> Html Msg
 viewDryRunPreview res =
+    let
+        count =
+            if res.itemCount > 0 then
+                res.itemCount
+
+            else
+                List.length res.items
+    in
     div [ class "card" ]
         [ div [ class "card-header" ]
             [ h2 [] [ text "Preview" ]
-            , span [ class "badge badge-ok" ] [ text (String.fromInt (List.length res.items) ++ " items found") ]
-            ]
-        , div [ class "preview-panel" ]
-            [ h3 [] [ text "Matched Items" ]
-            , if List.isEmpty res.items then
-                p [ class "muted small" ] [ text "No matching items for this window." ]
+            , div [ class "row-actions" ]
+                [ span
+                    [ class
+                        (if res.skippedEmpty then
+                            "badge"
 
-              else
-                ul []
-                    (List.map
-                        (\it ->
-                            li []
-                                [ text
-                                    (it.title
-                                        ++ (if String.isEmpty it.date then
-                                                ""
-
-                                            else
-                                                " (" ++ it.date ++ ")"
-                                           )
-                                    )
-                                ]
+                         else
+                            "badge badge-ok"
                         )
-                        res.items
-                    )
+                    ]
+                    [ text (String.fromInt count ++ " items found") ]
+                , if res.usedAi then
+                    Ui.badge "badge-read" "AI"
+
+                  else
+                    Ui.badge "" "Deterministic"
+                , button [ type_ "button", class "btn btn-sm", onClick CloseDryRun ] [ text "Close" ]
+                ]
             ]
-        , div [ class "preview-panel" ]
-            [ h3 [] [ text ("Drafted Subject: " ++ res.draftedSubject) ]
-            , pre [ class "code-box" ] [ text res.draftedBody ]
-            ]
+        , if res.skippedEmpty then
+            Ui.emptyState "No matching items in this window — this digest run would be skipped without creating a campaign."
+
+          else
+            div []
+                [ div [ class "preview-panel" ]
+                    [ h3 [] [ text "Matched Items" ]
+                    , if List.isEmpty res.items then
+                        p [ class "muted small" ] [ text "No matching items for this window." ]
+
+                      else
+                        ul []
+                            (List.map
+                                (\it ->
+                                    li []
+                                        [ text
+                                            (it.title
+                                                ++ (if String.isEmpty it.date then
+                                                        ""
+
+                                                    else
+                                                        " (" ++ it.date ++ ")"
+                                                   )
+                                            )
+                                        ]
+                                )
+                                res.items
+                            )
+                    ]
+                , div [ class "preview-panel" ]
+                    [ h3 [] [ text ("Drafted Subject: " ++ res.draftedSubject) ]
+                    , pre [ class "code-box" ] [ text res.draftedBody ]
+                    ]
+                ]
         ]
