@@ -3,7 +3,7 @@
 use worker::*;
 
 use crate::db::row_str;
-use crate::digest::consolidator::{run_digest, DigestRecord, DIGEST_QUERY};
+use crate::digest::consolidator::{record_digest_run, run_digest, DigestRecord, DIGEST_QUERY};
 use crate::helpers::now_iso;
 
 /// Parsed UTC timestamp fields used to match digest cron schedules.
@@ -153,7 +153,40 @@ pub async fn run_scheduled(env: &Env) -> Result<()> {
         };
 
         if let Err(e) = run_digest(env, &db, &digest, &now_ymd, &started_at, false).await {
-            console_log!("digest scheduler: failed for {}: {e}", digest.id);
+            let err_msg = e.to_string();
+            console_log!("digest scheduler: failed for {}: {err_msg}", digest.id);
+            let has_run = match db
+                .prepare("SELECT 1 FROM digest_runs WHERE digest_id = ? AND started_at = ? LIMIT 1")
+                .bind(&[digest.id.clone().into(), started_at.clone().into()])
+            {
+                Ok(stmt) => stmt
+                    .first::<serde_json::Value>(None)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some(),
+                Err(_) => false,
+            };
+            if !has_run {
+                let finished = now_iso();
+                if let Err(rec_err) = record_digest_run(
+                    &db,
+                    &digest.id,
+                    "failed",
+                    0,
+                    None,
+                    Some(&err_msg),
+                    &started_at,
+                    &finished,
+                )
+                .await
+                {
+                    console_log!(
+                        "digest scheduler: failed to record failure for {}: {rec_err}",
+                        digest.id
+                    );
+                }
+            }
         }
     }
 
